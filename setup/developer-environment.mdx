@@ -1,0 +1,347 @@
+---
+title: "Developer Environment Setup for Mattermost Mobile"
+description: "Configure your macOS or Linux machine to build Mattermost Mobile for iOS and Android, including Xcode, Android Studio, Node, and Ruby."
+---
+
+Setting up your developer environment correctly is the foundation for productive work on Mattermost Mobile. The app is a React Native 0.77.3 project with native code on both iOS (Objective-C++ and Swift) and Android (Java/Kotlin), so you need the full native toolchains for whichever platforms you intend to target. This page covers every tool, version constraint, and configuration detail you need before your first build.
+
+## Node Version Management
+
+The repository pins Node.js to `22.14.0` via a `.node-version` file. The `package.json` `engines` field accepts any of:
+
+```
+node: ^18.18.0 || ^20.0.0 || ^22.11.0
+npm:  ^9       || ^10
+```
+
+Use a Node version manager to switch versions without affecting other projects:
+
+```bash
+# fnm (recommended — reads .node-version automatically)
+fnm install
+fnm use
+
+# nodenv
+nodenv install 22.14.0
+nodenv local 22.14.0
+
+# nvm
+nvm install 22.14.0
+nvm use 22.14.0
+```
+
+## Platform Setup
+
+<Tabs>
+  <Tab title="iOS (macOS only)">
+    iOS development requires macOS with Xcode and the full Command Line Tools installed.
+
+    ### Xcode
+
+    Install Xcode from the Mac App Store, then install the Command Line Tools:
+
+    ```bash
+    xcode-select --install
+    ```
+
+    Verify your installation:
+
+    ```bash
+    xcodebuild -version
+    ```
+
+    After installation, download the iOS simulator runtime if it is not already present:
+
+    ```bash
+    # Check available simulators
+    xcrun simctl list devices available
+
+    # Download the iOS platform if no simulators appear
+    xcodebuild -downloadPlatform iOS
+    ```
+
+    <Note>
+      Downloading the iOS platform is approximately 8 GB and runs in the foreground. Wait for it to complete before proceeding.
+    </Note>
+
+    ### Ruby
+
+    The project pins Ruby to `3.2.0` in `.ruby-version`. Use a Ruby version manager:
+
+    ```bash
+    # rbenv
+    rbenv install 3.2.0
+    rbenv local 3.2.0
+
+    # rvm
+    rvm install 3.2.0
+    rvm use 3.2.0
+    ```
+
+    ### CocoaPods
+
+    Install CocoaPods via Bundler (the project ships a `Gemfile`):
+
+    ```bash
+    # Install Bundler gems defined in the Gemfile (CocoaPods + Fastlane)
+    npm run ios-gems        # Intel Mac
+    npm run ios-gems-m1     # Apple Silicon (M1/M2/M3)
+    ```
+
+    These commands map to `bundle install` and `arch -arm64 bundle install` respectively.
+
+    ### Install Pods
+
+    After gems are installed, run CocoaPods to link all native iOS dependencies:
+
+    ```bash
+    npm run pod-install     # Intel Mac
+    npm run pod-install-m1  # Apple Silicon
+    ```
+
+    Both commands set `RCT_NEW_ARCH_ENABLED=0` explicitly. The Apple Silicon variant additionally passes `arch -x86_64` to CocoaPods.
+
+    <Note>
+      The React Native New Architecture is **disabled** in this project (`RCT_NEW_ARCH_ENABLED=0`). Never enable it without coordinating with the core team — it will break the build.
+    </Note>
+
+    ### M1/M2/M3 Mac Notes
+
+    On Apple Silicon, always use the `-m1` variants of the npm scripts:
+
+    ```bash
+    npm run ios-gems-m1
+    npm run pod-install-m1
+    ```
+
+    If CocoaPods fails with a Unicode encoding error, set UTF-8 locale variables before running pod commands:
+
+    ```bash
+    export LANG=en_US.UTF-8
+    export LC_ALL=en_US.UTF-8
+    npm run pod-install-m1
+    ```
+
+    ### Running on a Simulator
+
+    Start Metro and then launch the app:
+
+    ```bash
+    # Start the Metro bundler
+    npm start
+
+    # In a second terminal — launch on the default simulator
+    npm run ios
+
+    # Or target a specific device
+    npm run ios -- --simulator="iPhone 16 Pro"
+    ```
+
+    To list available simulators:
+
+    ```bash
+    xcrun simctl list devices available
+    ```
+
+    For a full Xcode build with verbose error output:
+
+    ```bash
+    xcodebuild -workspace ios/Mattermost.xcworkspace \
+      -configuration Debug \
+      -scheme Mattermost \
+      -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+      2>&1 | grep -E "error:|fatal error"
+    ```
+  </Tab>
+
+  <Tab title="Android">
+    Android development works on macOS and Linux.
+
+    ### Android Studio
+
+    Download and install [Android Studio](https://developer.android.com/studio). During setup, select:
+
+    - **Android SDK** (the installer selects a recent stable SDK by default)
+    - **Android SDK Platform-Tools**
+    - **Android Emulator**
+    - **Android Virtual Device (AVD)**
+
+    After installation, set the `ANDROID_HOME` environment variable in your shell profile:
+
+    ```bash
+    # ~/.zshrc or ~/.bashrc
+    export ANDROID_HOME=$HOME/Library/Android/sdk          # macOS
+    # export ANDROID_HOME=$HOME/Android/Sdk               # Linux
+    export PATH=$PATH:$ANDROID_HOME/emulator
+    export PATH=$PATH:$ANDROID_HOME/platform-tools
+    ```
+
+    Reload your shell:
+
+    ```bash
+    source ~/.zshrc   # or ~/.bashrc
+    ```
+
+    ### SDK Versions
+
+    The app targets Android API levels 34–36. In Android Studio, open **SDK Manager** and ensure you have:
+
+    - **Android 14 (API 34)** platform installed
+    - **Android 15 (API 35)** platform installed (recommended for emulator)
+    - **Build-Tools** matching the installed SDK versions
+
+    ### Create an Emulator
+
+    Open Android Studio → **Virtual Device Manager** → **Create Device**. Choose a Pixel device profile and select a system image for API 35 or newer.
+
+    ### Running the App
+
+    Start your emulator from AVD Manager or via the command line, then run:
+
+    ```bash
+    npm run android
+    ```
+
+    ### Android 16 KB Page Size Patch
+
+    Google Play requires 16 KB page size support. If you encounter related build errors during local Android builds, apply the compatibility patch:
+
+    ```bash
+    npm run apply-16kb-pagesize-patch
+    ```
+
+    <Warning>
+      Do **not** commit the changes this patch makes. They break iOS builds. Revert all changes after your Android build is complete. In CI/CD, the patch is applied automatically by GitHub Actions and never committed.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Environment Variables and `.env`
+
+The app uses `react-native-dotenv` to load environment variables at build time from a `.env` file in the project root. The library makes variables available as ES module imports from `@env`.
+
+Create a `.env` file for local overrides (do not commit it — it is gitignored):
+
+```bash
+# .env — local development only, never commit
+# Add any build-time configuration variables here
+```
+
+<Note>
+  Never commit `.env` files or any file that may contain secrets or API keys.
+</Note>
+
+## npm Scripts Reference
+
+All day-to-day operations are driven through npm scripts defined in `package.json`:
+
+| Script | Command | Description |
+|---|---|---|
+| `start` | `react-native start --host 127.0.0.1` | Start Metro bundler |
+| `ios` | `react-native run-ios` | Build and run on iOS simulator |
+| `android` | `react-native run-android` | Build and run on Android emulator |
+| `ios-gems` | `bundle install` | Install Ruby gems (Intel Mac) |
+| `ios-gems-m1` | `arch -arm64 bundle install` | Install Ruby gems (Apple Silicon) |
+| `pod-install` | `cd ios && RCT_NEW_ARCH_ENABLED=0 pod install` | Install CocoaPods (Intel Mac) |
+| `pod-install-m1` | `cd ios && RCT_NEW_ARCH_ENABLED=0 arch -x86_64 pod install` | Install CocoaPods (Apple Silicon) |
+| `tsc` | `tsc --noEmit` | TypeScript type checking |
+| `lint` | `eslint ... .` | Run ESLint |
+| `fix` | `npm run lint -- --fix` | Auto-fix ESLint issues |
+| `check` | `npm run lint && npm run tsc` | Lint + type-check |
+| `test` | `jest --runInBand` | Run unit tests |
+| `clean` | `./scripts/clean.sh` | Remove build artifacts |
+| `build:ios` | `./scripts/build.sh ipa` | Build release IPA via Fastlane |
+| `build:android` | `./scripts/build.sh apk` | Build release APK via Fastlane |
+| `e2e:ios` | `cd detox && npm run e2e:ios-test` | Run iOS E2E tests |
+| `e2e:android` | `cd detox && npm run e2e:android-build && ...` | Run Android E2E tests |
+
+<Note>
+  E2E tests live in a separate `detox/` package with its own `package.json` and are not included in the main test suite.
+</Note>
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Cannot connect to the server — SSL certificate error">
+    This error typically indicates an SSL certificate configuration problem on your Mattermost server.
+
+    1. Test your certificate at [SSL Labs](https://www.ssllabs.com/ssltest/index.html).
+    2. If the report shows a missing chain or incomplete certificate path, an intermediate certificate is missing. Add it to your server's certificate bundle.
+
+    Note that Mattermost Mobile does **not** support self-signed certificates. Use [Let's Encrypt](https://docs.mattermost.com/install/config-ssl-http2-nginx.html) or another trusted CA instead.
+  </Accordion>
+
+  <Accordion title="Persistent 'Connecting…' banner that never clears">
+    If the grey "Connecting…" bar does not clear after the app reconnects, the server's reverse proxy may not be configured for WebSocket connections.
+
+    Ask your server administrator to verify that NGINX (or the proxy in use) is configured to support the WebSocket connection required for Mattermost APIv4 endpoints. See the [Mattermost NGINX configuration guide](https://docs.mattermost.com/install/install-ubuntu-1604.html#configuring-nginx-as-a-proxy-for-mattermost-server) for details.
+  </Accordion>
+
+  <Accordion title="CocoaPods fails with Unicode encoding error">
+    **Symptom:** `Unicode Normalization not appropriate for ASCII-8BIT`
+
+    **Fix:** Set UTF-8 locale variables before running any pod command:
+
+    ```bash
+    export LANG=en_US.UTF-8
+    export LC_ALL=en_US.UTF-8
+    npm run pod-install-m1
+    ```
+  </Accordion>
+
+  <Accordion title="CocoaPods fails with SSH timeout to github.com">
+    **Symptom:** `Connection to github.com port 22: Operation timed out`
+
+    **Temporary fix:** Redirect git SSH URLs to HTTPS for the duration of the pod install:
+
+    ```bash
+    git config --global url."https://github.com/".insteadOf git@github.com:
+    npm run pod-install-m1
+    # Revert immediately after — failing to do so blocks git push
+    git config --global --unset url.https://github.com/.insteadof
+    ```
+  </Accordion>
+
+  <Accordion title="Podfile.lock version conflicts after pulling changes">
+    **Fix:** Do a clean pod install:
+
+    ```bash
+    cd ios
+    rm -rf Pods Podfile.lock build
+    export LANG=en_US.UTF-8 && export LC_ALL=en_US.UTF-8
+    RCT_NEW_ARCH_ENABLED=0 arch -x86_64 pod install
+    ```
+  </Accordion>
+
+  <Accordion title="iOS build fails after a clean checkout">
+    Run the full setup sequence from scratch:
+
+    ```bash
+    export LANG=en_US.UTF-8 && export LC_ALL=en_US.UTF-8
+    npm install
+    npm run ios-gems-m1      # Apple Silicon; use ios-gems on Intel
+    npm run pod-install-m1   # Apple Silicon; use pod-install on Intel
+    npm start &
+    npm run ios
+    ```
+
+    If the build still fails, open Xcode directly for detailed error output:
+
+    ```bash
+    open ios/Mattermost.xcworkspace
+    ```
+
+    Select your simulator target and press **Cmd+B** to build with full diagnostics visible in the Issue Navigator.
+  </Accordion>
+
+  <Accordion title="Android 16 KB page size build error">
+    Apply the compatibility patch before building:
+
+    ```bash
+    npm run apply-16kb-pagesize-patch
+    npm run android
+    ```
+
+    After the build, revert all changes made by the patch. Do not commit them — they break iOS builds and should never be merged to the repository.
+  </Accordion>
+</AccordionGroup>

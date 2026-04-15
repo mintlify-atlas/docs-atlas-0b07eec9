@@ -1,0 +1,221 @@
+---
+title: "Building the Android app for distribution and testing"
+description: "Build, sign, and distribute the Mattermost Android app using Fastlane. Covers prerequisites, APK/AAB builds, 16KB page size support, and Google Play submission."
+---
+
+Building the Mattermost Android app from source lets you distribute a custom-branded version of the app through your own Google Play account or as a direct APK. This guide covers prerequisites, required environment variables, Fastlane lanes, and the 16KB page size patch required by Google Play.
+
+## Prerequisites
+
+Before building, make sure you have the following installed:
+
+- **Android Studio** (latest stable release) with the Android SDK
+- **Android SDK** with at least one platform (API level 34, 35, or 36 recommended)
+- **Java Development Kit (JDK)** 17 (bundled with Android Studio, or install separately)
+- **Node.js** 18.18.0, 20.x, or 22.11.0+ and **npm** 9 or 10
+
+The build system uses **Fastlane** via Bundler. Install it with:
+
+```bash
+sudo gem install fastlane
+```
+
+## Building the app
+
+<Steps>
+  <Step title="Install Node.js dependencies">
+    From the repository root, install all JavaScript dependencies:
+
+    ```bash
+    npm install
+    ```
+
+    The `postinstall` script runs automatically and applies any patches in the `patches/` directory.
+  </Step>
+
+  <Step title="Set required environment variables">
+    Fastlane reads configuration from environment variables. Copy `fastlane/env_vars_example` and fill in the values for your build:
+
+    ```bash
+    cp fastlane/env_vars_example fastlane/.env.local
+    ```
+
+    At minimum, set these variables for a signed release build:
+
+    ```bash
+    # App identity
+    export MAIN_APP_IDENTIFIER=com.yourcompany.mattermost
+    export APP_NAME="Mattermost"
+    export APP_SCHEME=mattermost
+
+    # Build settings
+    export BUILD_FOR_RELEASE=true
+    export BETA_BUILD=false
+    export REPLACE_ASSETS=true
+
+    # Google Play upload
+    export SUPPLY_JSON_KEY=/path/to/service-account.json
+    export SUPPLY_PACKAGE_NAME=com.yourcompany.mattermost
+    export SUPPLY_TRACK=alpha   # alpha, beta, or production
+    export SUPPLY_VALIDATE_ONLY=false
+    ```
+
+    See `fastlane/env_vars_example` for the full list of available variables including optional Sentry and AWS S3 configuration.
+  </Step>
+
+  <Step title="Apply the 16KB page size patch">
+    Google Play requires all apps to support 16KB memory page sizes on Android 15+ devices. The project includes a compatibility patch that must be applied before building for Android.
+
+    ```bash
+    npm run apply-16kb-pagesize-patch
+    ```
+
+    This script:
+    1. Updates package dependencies to compatible versions
+    2. Applies necessary code changes for 16KB page size support
+    3. Updates patch files for modified dependencies
+    4. Regenerates `package-lock.json`
+
+    <Warning>
+      **Do not commit the changes** applied by this patch. The modified files (`package.json`, `package-lock.json`, `app.json`, `app/components/expo_image/index.tsx`, `android/buildscript-gradle.lockfile`, and files in `patches/`) will break iOS builds if committed. The build script automatically reverts these changes after the Android build completes.
+
+      In CI/CD, the patch is applied and reverted automatically — you do not need to run this command in GitHub Actions workflows.
+    </Warning>
+  </Step>
+
+  <Step title="Build the APK or AAB">
+    Run the build using the npm script, which delegates to `fastlane android build` via `scripts/build.sh`:
+
+    ```bash
+    npm run build:android
+    ```
+
+    This script:
+    1. Cleans previous build artifacts
+    2. Installs npm dependencies
+    3. Applies the 16KB page size patch automatically
+    4. Runs Jetifier for AndroidX compatibility
+    5. Runs `fastlane android build`, which configures identifiers, copies assets, and produces signed APK(s)
+    6. Reverts the 16KB patch changes after the build completes
+
+    To build an unsigned APK:
+
+    ```bash
+    npm run build:android-unsigned
+    ```
+
+    To control whether the build produces separate per-ABI APKs or a single universal APK, set these variables before building:
+
+    ```bash
+    export SEPARATE_APKS=true    # produce arm64-v8a, armeabi-v7a, x86, x86_64 APKs
+    export UNIVERSAL_APK=false
+    ```
+
+    To build an Android App Bundle (AAB) instead of APKs:
+
+    ```bash
+    export ANDROID_BUILD_TASK=bundle
+    ```
+  </Step>
+</Steps>
+
+## Fastlane lanes
+
+The Fastlane setup provides several lanes for different build targets. Run them from the `fastlane/` directory, or let the npm build scripts call them automatically.
+
+| Lane | Command | Description |
+|------|---------|-------------|
+| Dev build | `fastlane android dev` | Builds a debug or development APK |
+| Beta | `fastlane android beta` | Builds and submits to the beta track on Google Play |
+| Release | `fastlane android release` | Builds and submits to the release track on Google Play |
+
+To use a specific environment file (for example, the release configuration in `.env.android.release`):
+
+```bash
+cd fastlane && bundle exec fastlane android build --env android.release
+```
+
+The `.env.android.release` file sets the official release values including `SEPARATE_APKS=true`, `SUPPLY_TRACK=beta`, and `MAIN_APP_IDENTIFIER=com.mattermost.rn`.
+
+## 16KB page size requirement
+
+Android 15 (API level 35) and later require apps to support 16KB memory page sizes. Google Play enforces this for all new app submissions and updates targeting API 35+.
+
+The project ships a compatibility patch in `scripts/android-16kb-pagesize/`. The `apply-16kb-pagesize-patch` script applies this patch before Android builds and the `build.sh` script reverts all changes afterwards.
+
+**Local development workflow:**
+
+```bash
+# Apply patch before building
+npm run apply-16kb-pagesize-patch
+
+# Build your Android APK
+npm run build:android
+
+# The build script reverts the patch automatically.
+# If building manually, revert with:
+git checkout -- package.json package-lock.json app.json \
+  app/components/expo_image/index.tsx \
+  android/buildscript-gradle.lockfile patches/
+git clean -fd patches/
+```
+
+**CI/CD:** GitHub Actions workflows apply the patch automatically for Android builds. You do not need to add this step to your own workflow if you use the `npm run build:android` script.
+
+## Environment variable reference
+
+The following variables are specific to Android builds. The `.env.android.release` file shows the values used for the official Mattermost release build.
+
+<AccordionGroup>
+  <Accordion title="App identity">
+    | Variable | Default | Description |
+    |----------|---------|-------------|
+    | `MAIN_APP_IDENTIFIER` | `com.mattermost.rnbeta` | Application package name |
+    | `APP_NAME` | `Mattermost Beta` | Display name shown in the launcher |
+    | `APP_SCHEME` | `mattermost` | Custom URL scheme for deep links |
+  </Accordion>
+
+  <Accordion title="Build configuration">
+    | Variable | Default | Description |
+    |----------|---------|-------------|
+    | `BUILD_FOR_RELEASE` | `false` | Set to `true` for Release Gradle build type |
+    | `BETA_BUILD` | `false` | Set to `true` to tag the build as beta |
+    | `REPLACE_ASSETS` | `false` | Set to `true` to copy release icons and splash screen |
+    | `ANDROID_BUILD_TASK` | `assemble` | Gradle task: `assemble` (APK), `bundle` (AAB), or `assemble,bundle` |
+    | `SEPARATE_APKS` | `false` | Set to `true` to produce per-ABI APKs |
+    | `UNIVERSAL_APK` | `false` | Set to `true` to produce a universal APK alongside per-ABI APKs |
+  </Accordion>
+
+  <Accordion title="Google Play upload">
+    | Variable | Description |
+    |----------|-------------|
+    | `SUPPLY_JSON_KEY` | Path to the Google Play service account JSON key file |
+    | `SUPPLY_PACKAGE_NAME` | Package name to upload to (must match `MAIN_APP_IDENTIFIER`) |
+    | `SUPPLY_TRACK` | Release track: `alpha`, `beta`, or `production` |
+    | `SUPPLY_VALIDATE_ONLY` | Set to `true` to validate without uploading |
+  </Accordion>
+
+  <Accordion title="Optional integrations">
+    | Variable | Description |
+    |----------|-------------|
+    | `SENTRY_ENABLED` | Set to `true` to enable Sentry crash reporting |
+    | `SENTRY_ORG` | Sentry organization slug |
+    | `SENTRY_PROJECT_ANDROID` | Sentry Android project name |
+    | `SENTRY_DSN_ANDROID` | Sentry DSN for the Android project |
+    | `SENTRY_AUTH_TOKEN` | Sentry authentication token for source map upload |
+    | `MATTERMOST_WEBHOOK_URL` | Incoming webhook URL for build notifications |
+    | `AWS_ACCESS_KEY_ID` | AWS access key ID for S3 artifact upload |
+    | `AWS_SECRET_ACCESS_KEY` | AWS secret access key for S3 artifact upload |
+    | `AWS_BUCKET_NAME` | S3 bucket name for artifact storage |
+    | `AWS_FOLDER_NAME` | S3 folder path within the bucket |
+    | `AWS_REGION` | AWS region (e.g., `us-east-1`) |
+  </Accordion>
+</AccordionGroup>
+
+## Testing on multiple API levels
+
+Test your build on Android API levels 34, 35, and 36 to verify behavior with Android's edge-to-edge display changes. Emulators for each API level are available in Android Studio's AVD Manager.
+
+<Tip>
+  To join the official Mattermost Android beta program and receive test builds through Google Play, visit [https://play.google.com/apps/testing/com.mattermost.rnbeta](https://play.google.com/apps/testing/com.mattermost.rnbeta). For self-compiled builds, distribute through your own Google Play account using `fastlane android beta`.
+</Tip>

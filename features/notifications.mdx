@@ -1,0 +1,110 @@
+---
+title: "Push Notifications in the Mattermost Mobile App"
+description: "How Mattermost mobile receives and handles push notifications, channel-level preferences, deep-link routing, in-app banners, and self-hosted MPNS requirements."
+---
+
+The Mattermost mobile app receives push notifications through the Mattermost Push Notification Service (MPNS), which relays server-generated alerts to Apple Push Notification service (APNs) on iOS and Firebase Cloud Messaging (FCM) on Android. The mobile client processes incoming notifications using `react-native-notifications` and routes them through a deep-link handler to open the correct channel or thread.
+
+<Warning>
+If you build your own version of the Mattermost mobile app from source, you must run your own Mattermost Push Notification Service. The default MPNS provided by Mattermost, Inc. only works with the official app store builds. Self-signed certificates are not supported.
+</Warning>
+
+## Push notification flow
+
+<Steps>
+  <Step title="Server generates a notification">
+    When a mention, reply, or message arrives, the Mattermost server sends a push notification payload to the MPNS. The payload includes `channel_id`, `team_id`, `post_id`, `user_id`, and a `type` field.
+  </Step>
+  <Step title="MPNS relays to the device">
+    The MPNS forwards the payload to APNs (iOS) or FCM (Android). The device OS delivers it to the Mattermost app.
+  </Step>
+  <Step title="App receives the notification">
+    `react-native-notifications` delivers the notification to the JavaScript layer. The notification payload is typed as `NotificationWithData` with a `payload` property containing server-set fields.
+  </Step>
+  <Step title="fetchNotificationData resolves context">
+    `fetchNotificationData` in `app/actions/remote/notifications.ts` uses `channel_id` and `team_id` from the payload to ensure the correct team and channel data are in the local WatermelonDB database before navigating.
+  </Step>
+  <Step title="Deep link navigates to content">
+    The app switches to the correct server, team, and channel (or thread) using `switchToChannelById` or `fetchAndSwitchToThread` from the remote actions layer.
+  </Step>
+</Steps>
+
+## Notification types
+
+Three top-level notification types are defined in `app/constants/push_notification.ts`:
+
+```typescript
+export const NOTIFICATION_TYPE = {
+  CLEAR:   'clear',    // Badge-clear signal; no navigation required
+  MESSAGE: 'message',  // New post or mention; triggers fetchNotificationData
+  SESSION: 'session',  // Session invalidation; forces logout
+};
+
+export const NOTIFICATION_SUB_TYPE = {
+  CALLS: 'calls',      // Incoming call notification
+};
+```
+
+The `CALLS` sub-type is handled separately from regular message notifications. It triggers the incoming-call UI rather than navigating to a channel.
+
+## Channel-level notification preferences
+
+You can configure notification behaviour per channel from the **Notification Preferences** screen (`channel_notification_preferences`). The four notification levels mirror the constants in `app/constants/notification_level.ts`:
+
+| Level | Constant | Behaviour |
+|---|---|---|
+| All messages | `all` | Notify for every new post in this channel. |
+| Mentions and keywords | `mention` | Notify only when you are mentioned or a keyword matches. |
+| Default | `default` | Inherit the account-level notification setting. |
+| Never | `none` | No notifications from this channel. |
+
+Preference changes are persisted via `app/actions/remote/preference.ts` and stored in the WatermelonDB server database so they sync across devices.
+
+## In-app notifications
+
+When a notification arrives while the app is foregrounded, the `in_app_notification` screen renders a banner at the top of the display. This provides the same information as a system notification (sender name, channel name, and message preview) without interrupting the current screen.
+
+The banner respects the same notification level settings as push notifications — if you have set a channel to **Never**, no in-app banner appears for that channel either.
+
+## Notification reply action on iOS
+
+The push notification payload sets `category: 'CAN_REPLY'` (the `CATEGORY` constant in `app/constants/push_notification.ts`), which adds a quick-reply action to iOS notifications. The action identifier is `REPLY_ACTION`. When triggered, the reply is submitted directly from the notification without opening the app.
+
+On iOS, a verification failure message is shown if the notification cannot be validated with the server:
+
+```typescript
+// app/constants/push_notification.ts
+export const notVerifiedErrorMessage = defineMessage({
+  id: 'native.ios.notifications.not_verified',
+  defaultMessage: 'We could not verify this notification with the server',
+});
+```
+
+## Badges and sounds
+
+Badge counts are driven by the server. A `NOTIFICATION_TYPE.CLEAR` notification instructs the app to clear the badge for the specified channel, while `NOTIFICATION_TYPE.MESSAGE` increments it. The `@mattermost/rnutils` native module provides the badge-count APIs used on iOS.
+
+Notification sounds use the system default unless you configure a custom sound in your device notification settings for the Mattermost app.
+
+## Deep-link routing from notifications
+
+When you tap a message notification, `fetchNotificationData` runs before any navigation:
+
+```typescript
+// app/actions/remote/notifications.ts (simplified)
+export const fetchNotificationData = async (
+  serverUrl: string,
+  notification: NotificationWithData,
+  skipEvents = false,
+) => {
+  const channelId = notification.payload?.channel_id;
+  // Ensure team and channel are in the local DB, then navigate
+  await switchToChannelById(serverUrl, channelId, teamId);
+};
+```
+
+If the team or channel data is not already cached locally, it is fetched from the server before the navigation fires. This prevents the channel screen from opening with an empty state.
+
+## Notification preferences management
+
+Account-level notification preferences are managed through `app/actions/remote/preference.ts` and observed in the UI via WatermelonDB RxJS observables. The `useNotificationProps` hook (in `app/hooks/`) reads `currentUser?.notifyProps` and depends on that nested property so updates propagate correctly when the user changes preferences from a desktop client.

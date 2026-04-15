@@ -1,0 +1,261 @@
+---
+title: "Building the iOS app for distribution and testing"
+description: "Build, sign, and distribute the Mattermost iOS app using Fastlane. Covers prerequisites, CocoaPods setup, IPA builds, and TestFlight submission."
+---
+
+Building the Mattermost iOS app from source lets you distribute a custom-branded version of the app through your own Apple Developer account. This guide covers everything from installing prerequisites to submitting a build to TestFlight or the App Store using Fastlane.
+
+<Note>
+  The project uses React Native's **old architecture** with `RCT_NEW_ARCH_ENABLED=0`. This flag must be set during CocoaPods installation or the build will fail. The commands below handle this automatically.
+</Note>
+
+## Prerequisites
+
+Before building, make sure you have the following installed and configured:
+
+- **Xcode** 15 or later (from the Mac App Store)
+- **CocoaPods** 1.16.1 (managed via Bundler, pinned in the `Gemfile`)
+- **Ruby** 3.2.0 (see `.ruby-version`; use `rbenv` or `rvm`)
+- **Node.js** 18.18.0, 20.x, or 22.11.0+ and **npm** 9 or 10
+- **Apple Developer account** with App ID, provisioning profiles, and distribution certificates set up
+
+You also need **Fastlane** installed via Bundler. The build scripts handle this automatically, but you can pre-install it:
+
+```bash
+sudo gem install fastlane
+```
+
+## Building the app
+
+<Steps>
+  <Step title="Install Node.js dependencies">
+    From the repository root, install all JavaScript dependencies:
+
+    ```bash
+    npm install
+    ```
+
+    The `postinstall` script runs automatically and applies any patches in the `patches/` directory.
+  </Step>
+
+  <Step title="Install Ruby gems">
+    Install CocoaPods and other Ruby dependencies using Bundler. Choose the command for your Mac architecture:
+
+    <Tabs>
+      <Tab title="Intel Mac">
+        ```bash
+        npm run ios-gems
+        ```
+      </Tab>
+      <Tab title="Apple Silicon (M1/M2/M3)">
+        ```bash
+        npm run ios-gems-m1
+        ```
+      </Tab>
+    </Tabs>
+
+    This runs `bundle install` (with `arch -arm64` on Apple Silicon) to install the exact gem versions pinned in `Gemfile.lock`.
+  </Step>
+
+  <Step title="Install CocoaPods dependencies">
+    Install the native iOS pod dependencies. Choose the command for your Mac architecture:
+
+    <Tabs>
+      <Tab title="Intel Mac">
+        ```bash
+        npm run pod-install
+        ```
+      </Tab>
+      <Tab title="Apple Silicon (M1/M2/M3)">
+        ```bash
+        npm run pod-install-m1
+        ```
+      </Tab>
+    </Tabs>
+
+    These commands run `pod install` inside the `ios/` directory with `RCT_NEW_ARCH_ENABLED=0` set. On Apple Silicon, the `pod-install-m1` variant also passes `-x86_64` via `arch` to ensure compatibility.
+
+    The minimum iOS deployment target is **16.0**, as set in `ios/Podfile`.
+  </Step>
+
+  <Step title="Set required environment variables">
+    Fastlane reads configuration from environment variables. Copy `fastlane/env_vars_example` and fill in the values for your build:
+
+    ```bash
+    cp fastlane/env_vars_example fastlane/.env.local
+    ```
+
+    At minimum, set these variables for a signed build:
+
+    ```bash
+    # App identity
+    export MAIN_APP_IDENTIFIER=com.yourcompany.mattermost
+    export EXTENSION_APP_IDENTIFIER=com.yourcompany.mattermost.MattermostShare
+    export NOTIFICATION_SERVICE_IDENTIFIER=com.yourcompany.mattermost.NotificationService
+    export IOS_APP_GROUP=group.com.yourcompany.mattermost
+    export IOS_ICLOUD_CONTAINER=iCloud.com.yourcompany.mattermost
+
+    # Build settings
+    export APP_NAME="Mattermost"
+    export APP_SCHEME=mattermost
+    export BUILD_FOR_RELEASE=true
+    export IOS_BUILD_EXPORT_METHOD=app-store
+
+    # Code signing via match
+    export MATCH_USERNAME=<iTunes Connect account email>
+    export MATCH_PASSWORD=<iTunes Connect password>
+    export MATCH_GIT_URL=<private git repo URL for provisioning profiles>
+    export MATCH_APP_IDENTIFIER=com.yourcompany.mattermost.NotificationService,com.yourcompany.mattermost.MattermostShare,com.yourcompany.mattermost
+    export MATCH_TYPE=appstore
+    export SYNC_PROVISIONING_PROFILES=true
+    export FASTLANE_TEAM_ID=<Apple Developer Team ID>
+
+    # TestFlight upload
+    export PILOT_USERNAME=<iTunes Connect account email>
+    export PILOT_SKIP_WAITING_FOR_BUILD_PROCESSING=true
+    ```
+
+    See `fastlane/env_vars_example` for the full list of available variables including optional Sentry, AWS S3, and Intune configuration.
+  </Step>
+
+  <Step title="Build the IPA">
+    Run the build using the npm script, which delegates to `fastlane ios build` via `scripts/build.sh`:
+
+    ```bash
+    npm run build:ios
+    ```
+
+    This script:
+    1. Cleans previous build artifacts
+    2. Installs npm dependencies
+    3. Applies patches
+    4. Installs Ruby gems and CocoaPods
+    5. Runs `fastlane ios build`, which configures the app, syncs provisioning profiles, and produces a signed IPA
+
+    To build an unsigned IPA (for ad-hoc distribution without a provisioning profile):
+
+    ```bash
+    npm run build:ios-unsigned
+    ```
+  </Step>
+
+  <Step title="Build for iOS Simulator (optional)">
+    To produce a `.app.zip` suitable for running in the iOS Simulator or uploading to a VM:
+
+    ```bash
+    npm run build:ios-sim
+    ```
+
+    This runs `fastlane ios simulator`, which detects your host architecture and builds for `arm64` (Apple Silicon) or `x86_64` (Intel), producing `Mattermost-simulator-arm64.app.zip` or `Mattermost-simulator-x86_64.app.zip` in the repository root.
+  </Step>
+</Steps>
+
+## Fastlane lanes
+
+The Fastlane setup provides several lanes for different build targets. Run them from the `fastlane/` directory, or let the npm build scripts call them automatically.
+
+| Lane | Command | Description |
+|------|---------|-------------|
+| Dev build | `fastlane ios dev` | Builds a release file and ensures the provisioning profile is up to date |
+| Beta (TestFlight) | `fastlane ios beta` | Builds and submits a new beta to Apple TestFlight |
+| App Store release | `fastlane ios release` | Deploys a new version to the App Store |
+| Build only | `fastlane ios build` | Builds the IPA without submitting |
+
+To use a specific environment file (for example, the release configuration in `.env.ios.release`):
+
+```bash
+cd fastlane && bundle exec fastlane ios beta --env ios.release
+```
+
+## Code signing with match
+
+The project uses [fastlane match](https://docs.fastlane.tools/actions/match/) to sync provisioning profiles and certificates from a private Git repository. The Fastfile reads from these environment variables:
+
+```bash
+MATCH_GIT_URL=<private git repo URL>
+MATCH_APP_IDENTIFIER=com.yourcompany.rn.NotificationService,com.yourcompany.rn.MattermostShare,com.yourcompany.rn
+MATCH_TYPE=appstore        # or adhoc, development
+MATCH_PASSWORD=<passphrase>
+MATCH_READONLY=true        # set to false to regenerate profiles
+SYNC_PROVISIONING_PROFILES=true
+```
+
+Alternatively, you can authenticate with the App Store Connect API key instead of a username/password:
+
+```bash
+IOS_API_KEY_ID=<key ID>
+IOS_API_ISSUER_ID=<issuer ID>
+IOS_API_KEY=<p8 key contents>
+```
+
+The build sets `use_automatic_signing: false` and applies provisioning profiles manually to the main `Mattermost` target, the `MattermostShare` extension, and the `NotificationService` extension.
+
+## Environment variable reference
+
+The following variables are specific to iOS builds. The `.env.ios.release` file shows the values used for the official Mattermost release build.
+
+<AccordionGroup>
+  <Accordion title="App identity">
+    | Variable | Default | Description |
+    |----------|---------|-------------|
+    | `MAIN_APP_IDENTIFIER` | `com.mattermost.rnbeta` | Main app bundle ID |
+    | `EXTENSION_APP_IDENTIFIER` | `com.mattermost.rnbeta.MattermostShare` | Share extension bundle ID |
+    | `NOTIFICATION_SERVICE_IDENTIFIER` | `com.mattermost.rnbeta.NotificationService` | Notification service bundle ID |
+    | `IOS_APP_GROUP` | `group.com.mattermost.rnbeta` | App Group identifier |
+    | `IOS_ICLOUD_CONTAINER` | `iCloud.com.mattermost.rnbeta` | iCloud container identifier |
+    | `IOS_KEYCHAIN_GROUP` | (uses `MAIN_APP_IDENTIFIER`) | Keychain access group |
+  </Accordion>
+
+  <Accordion title="Build configuration">
+    | Variable | Default | Description |
+    |----------|---------|-------------|
+    | `APP_NAME` | `Mattermost Beta` | Display name shown on the home screen |
+    | `APP_SCHEME` | `mattermost` | Custom URL scheme |
+    | `BUILD_FOR_RELEASE` | `false` | Set to `true` for Release configuration |
+    | `IOS_BUILD_EXPORT_METHOD` | `ad-hoc` | Export method: `app-store`, `ad-hoc`, or `development` |
+    | `REPLACE_ASSETS` | `false` | Set to `true` to replace icons and splash screen with release assets |
+    | `FASTLANE_TEAM_ID` | — | Apple Developer Team ID |
+    | `FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT` | — | Timeout in seconds for xcodebuild settings (release uses `120`) |
+  </Accordion>
+
+  <Accordion title="Code signing (match)">
+    | Variable | Description |
+    |----------|-------------|
+    | `MATCH_USERNAME` | iTunes Connect account email |
+    | `MATCH_PASSWORD` | iTunes Connect password (also used as match passphrase) |
+    | `MATCH_GIT_URL` | Private git repository URL for provisioning profiles |
+    | `MATCH_APP_IDENTIFIER` | Comma-separated list of bundle IDs to sync profiles for |
+    | `MATCH_TYPE` | Profile type: `appstore`, `adhoc`, or `development` |
+    | `MATCH_KEYCHAIN_PASSWORD` | Keychain password on the build machine |
+    | `MATCH_READONLY` | Set to `true` to prevent match from modifying profiles |
+    | `SYNC_PROVISIONING_PROFILES` | Set to `true` to run match before building |
+  </Accordion>
+
+  <Accordion title="TestFlight and App Store">
+    | Variable | Description |
+    |----------|-------------|
+    | `PILOT_USERNAME` | iTunes Connect account email for TestFlight upload |
+    | `PILOT_SKIP_WAITING_FOR_BUILD_PROCESSING` | Skip waiting after upload; set to `true` for faster CI |
+    | `IOS_API_KEY_ID` | App Store Connect API key ID (alternative to username/password) |
+    | `IOS_API_ISSUER_ID` | App Store Connect API issuer ID |
+    | `IOS_API_KEY` | App Store Connect API key contents (p8 format) |
+    | `IOS_IN_HOUSE` | Set to `true` for enterprise in-house distribution |
+  </Accordion>
+
+  <Accordion title="Optional integrations">
+    | Variable | Description |
+    |----------|-------------|
+    | `SENTRY_ENABLED` | Set to `true` to enable Sentry crash reporting |
+    | `SENTRY_ORG` | Sentry organization slug |
+    | `SENTRY_PROJECT_IOS` | Sentry iOS project name |
+    | `SENTRY_DSN_IOS` | Sentry DSN for the iOS project |
+    | `SENTRY_AUTH_TOKEN` | Sentry authentication token for source map upload |
+    | `INTUNE_ENABLED` | Set to `true` to enable Microsoft Intune MAM SDK |
+    | `INTUNE_CLIENT_ID` | Entra App Registration Client ID for Intune |
+    | `MATTERMOST_WEBHOOK_URL` | Incoming webhook URL for build notifications |
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+  To join the official Mattermost iOS beta program and test builds distributed through TestFlight, open [https://testflight.apple.com/join/Q7Rx7K9P](https://testflight.apple.com/join/Q7Rx7K9P) from your iOS device. For self-compiled builds, you distribute through your own TestFlight account using `fastlane ios beta`.
+</Tip>

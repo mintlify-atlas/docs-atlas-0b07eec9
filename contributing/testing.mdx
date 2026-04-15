@@ -1,0 +1,349 @@
+---
+title: "Testing the Mattermost Mobile React Native App"
+description: "Learn how to write, organize, and run unit tests for the Mattermost Mobile app using Jest, WatermelonDB in-memory databases, and the TestHelper utilities."
+---
+
+The Mattermost Mobile test suite uses Jest with co-located test files placed next to the source they cover. Tests span five distinct layers — local actions, remote actions, database queries, UI components, and REST client methods — each with its own setup conventions. The canonical reference for test layout and patterns is `app/products/playbooks/`.
+
+## Test organization
+
+Place test files alongside the source file they cover. A file named `channel.ts` gets a sibling `channel.test.ts`. React component files get a `.test.tsx` sibling. Screen entry points use `index.test.tsx`.
+
+```
+app/actions/local/
+├── channel.ts
+├── channel.test.ts        # local action test
+app/queries/servers/
+├── channel.ts
+├── channel.test.ts        # query test
+app/products/playbooks/screens/select_user/
+├── index.tsx
+├── index.test.tsx         # screen test
+```
+
+Jest is configured via `jest.config.js` with the `jest-expo` preset. The global setup file at `test/setup.ts` runs before every test suite and provides mocks for React Native modules, navigation, the network client, and more. Add shared mocks to `test/setup.ts` rather than repeating them in individual test files.
+
+## Test layers
+
+<Tabs>
+  <Tab title="Local actions">
+    Local actions in `app/actions/local/` write to WatermelonDB only. Tests use a real in-memory LokiJS database — never a mock.
+
+    ```typescript
+    import DatabaseManager from '@database/manager';
+    import TestHelper from '@test/test_helper';
+
+    const serverUrl = 'https://appv1.mattermost.com';
+
+    beforeEach(async () => {
+        await DatabaseManager.init([serverUrl]);
+    });
+
+    afterEach(async () => {
+        await DatabaseManager.destroyServerDatabase(serverUrl);
+    });
+
+    it('should store the channel in the database', async () => {
+        const {operator} = DatabaseManager.serverDatabases[serverUrl]!;
+        const channel = TestHelper.fakeChannelWithId('team-id');
+        await operator.handleChannel({channels: [channel], prepareRecordsOnly: false});
+
+        // call your local action and assert on the DB state
+    });
+    ```
+
+    Cover all four paths: missing server URL, missing entity, success, and error (mock `database.write` or `operator.batchRecords` to throw).
+
+    **Reference:** `app/products/playbooks/actions/local/channel.test.ts`, `app/actions/local/post.test.ts`
+  </Tab>
+
+  <Tab title="Remote actions">
+    Remote actions in `app/actions/remote/` call the network and persist the result. Mock `NetworkManager.getClient` in `beforeAll` to return a minimal client object.
+
+    ```typescript
+    import NetworkManager from '@managers/network_manager';
+    import {fetchChannel} from '@actions/remote/channel';
+
+    const serverUrl = 'https://appv1.mattermost.com';
+    const mockClient = {
+        getChannel: jest.fn(),
+    };
+
+    beforeAll(() => {
+        (NetworkManager.getClient as jest.Mock) = jest.fn().mockReturnValue(mockClient);
+    });
+
+    it('should return the channel on success', async () => {
+        mockClient.getChannel.mockResolvedValue({id: 'channel-id', name: 'town-square'});
+
+        const result = await fetchChannel(serverUrl, 'channel-id');
+
+        expect(result.error).toBeUndefined();
+        expect(mockClient.getChannel).toHaveBeenCalledWith('channel-id');
+    });
+    ```
+
+    Assert that the client was called with the correct arguments, that a successful response returns `{data}`, and that a failure returns `{error}` and calls `forceLogoutIfNecessary` when applicable.
+
+    **Reference:** `app/products/playbooks/actions/remote/playbooks.test.ts`, `app/actions/remote/channel.test.ts`
+  </Tab>
+
+  <Tab title="Queries">
+    Query functions return a WatermelonDB `Query`; observe functions return RxJS Observables. Both require a real database.
+
+    **For query functions:**
+
+    ```typescript
+    it('should return channels for the team', async () => {
+        const {operator, database} = DatabaseManager.serverDatabases[serverUrl]!;
+        const channel = TestHelper.fakeChannelWithId('team-id');
+        await operator.handleChannel({channels: [channel], prepareRecordsOnly: false});
+
+        const results = await queryChannelsByTeamId(database, 'team-id').fetch();
+        expect(results).toHaveLength(1);
+        expect(results[0].id).toBe(channel.id);
+    });
+    ```
+
+    **For observe functions:**
+
+    ```typescript
+    import {of as of$} from 'rxjs';
+    import {firstValueFrom} from 'rxjs';
+
+    it('should emit the current channel', async () => {
+        // set up DB records first, then subscribe
+        const subscriptionNext = jest.fn();
+        observeChannelById(database, 'channel-id').subscribe({next: subscriptionNext});
+
+        expect(subscriptionNext).toHaveBeenCalledWith(expect.objectContaining({id: 'channel-id'}));
+    });
+    ```
+
+    If the observe function depends on another observable from a module, mock that dependency to return an `Observable` via `jest.mocked(fn).mockReturnValue(of$(value))`.
+
+    **Reference:** `app/products/playbooks/database/queries/run.test.ts`, `app/queries/servers/channel.test.ts`
+  </Tab>
+
+  <Tab title="Screens / UI">
+    Use the rendering helpers from `test/intl-test-helper.tsx`:
+
+    - **`renderWithIntl`** — wraps the component in `IntlProvider` and `SafeAreaProvider`
+    - **`renderWithIntlAndTheme`** — adds `ThemeContext` on top of intl
+    - **`renderWithEverything`** — adds `DatabaseProvider`, `ServerUrlProvider`, and `ExtraKeyboardProvider`; use this when the component reads from WatermelonDB
+
+    ```typescript
+    import {renderWithEverything, fireEvent, waitFor} from '@test/intl-test-helper';
+    import DatabaseManager from '@database/manager';
+
+    it('should render the channel header', async () => {
+        await DatabaseManager.init([serverUrl]);
+        const {database} = DatabaseManager.serverDatabases[serverUrl]!;
+
+        const {getByTestId} = renderWithEverything(<ChannelHeader channelId="channel-id" />, {
+            database,
+            serverUrl,
+        });
+
+        expect(getByTestId('channel_header.title')).toBeTruthy();
+        await DatabaseManager.destroyServerDatabase(serverUrl);
+    });
+    ```
+
+    Mock child components using a factory that returns `{__esModule: true, default: jest.fn()}`. Call `jest.mocked(ChildComponent).mockImplementation(...)` in the test body where `React` and `View` are in scope. Assert on rendered tree elements with `getByTestId` and `toHaveProp`, not on `mock.calls`.
+
+    **Reference:** `app/products/playbooks/screens/select_user/select_user.test.tsx`
+  </Tab>
+
+  <Tab title="Client REST">
+    REST client tests create a `Client` instance with `TestHelper.createClient()`, which wires up a mock `APIClientInterface`. Then mock `client.doFetch` to control responses.
+
+    ```typescript
+    import TestHelper from '@test/test_helper';
+
+    it('should call the correct endpoint', async () => {
+        const client = TestHelper.createClient();
+        client.doFetch = jest.fn().mockResolvedValue({id: 'channel-id'});
+
+        const result = await client.getChannel('channel-id');
+
+        expect(client.doFetch).toHaveBeenCalledWith(
+            expect.stringContaining('/channels/channel-id'),
+            expect.objectContaining({method: 'GET'}),
+        );
+        expect(result.id).toBe('channel-id');
+    });
+    ```
+
+    Assert the request URL (including query strings), the HTTP method, the request body where applicable, and the return value or thrown error.
+
+    **Reference:** `app/products/playbooks/client/rest.test.ts`, `app/client/rest/channels.test.ts`
+  </Tab>
+</Tabs>
+
+## TestHelper utilities
+
+`TestHelper` is a singleton exported from `test/test_helper.ts`. Import it as:
+
+```typescript
+import TestHelper from '@test/test_helper';
+```
+
+### Entity generators
+
+| Method | Returns |
+|---|---|
+| `TestHelper.fakeUser(overwrite?)` | `UserProfile` with sensible defaults |
+| `TestHelper.fakeChannel(overwrite)` | `Channel` |
+| `TestHelper.fakeChannelWithId(teamId)` | `Channel` with a generated `id` |
+| `TestHelper.fakePost(overwrite?)` | `Post` |
+| `TestHelper.fakePostWithId(channelId)` | `Post` with a generated `id` |
+| `TestHelper.fakeTeam(overwrite?)` | `Team` |
+| `TestHelper.fakeTeamWithId()` | `Team` with a generated `id` |
+
+### WatermelonDB model creators
+
+| Method | Returns |
+|---|---|
+| `TestHelper.fakeUserModel(overwrite?)` | `UserModel` |
+| `TestHelper.fakeChannelModel(overwrite?)` | `ChannelModel` |
+| `TestHelper.fakePostModel(overwrite?)` | `PostModel` |
+| `TestHelper.fakeTeamModel(overwrite?)` | `TeamModel` |
+
+### Other helpers
+
+```typescript
+// UUID-style random ID for test data
+const id = TestHelper.generateId();
+
+// Full database with user, team, channel, and post pre-populated
+const {database, operator} = await TestHelper.setupServerDatabase(serverUrl);
+
+// Client instance for REST tests
+const client = TestHelper.createClient();
+
+// Fake IntlShape for unit tests that call intl.formatMessage
+const intl = TestHelper.fakeIntl();
+```
+
+## Timer testing
+
+Always use `jest.useFakeTimers({doNotFake: ['nextTick']})` when your code under test uses `setTimeout` or `setInterval`. Excluding `nextTick` lets Promises resolve normally so async code doesn't hang.
+
+Use the `advanceTimers` helper from `test/timer_helpers.ts` instead of calling `jest.advanceTimersByTime` directly:
+
+```typescript
+import {enableFakeTimers, advanceTimers, disableFakeTimers} from '@test/timer_helpers';
+
+beforeEach(() => {
+    enableFakeTimers();
+});
+
+afterEach(() => {
+    disableFakeTimers();
+});
+
+it('should retry after the timeout', async () => {
+    triggerRetryableAction();
+    await advanceTimers(5000); // advances fake clock AND flushes promises
+    expect(mockFn).toHaveBeenCalledTimes(2);
+});
+```
+
+`advanceTimers(ms)` calls `jest.advanceTimersByTime(ms)` and then awaits `new Promise(process.nextTick)` so that microtasks scheduled during the tick complete before your assertions run.
+
+## Database testing patterns
+
+Tests use a real in-memory LokiJS adapter — not mocks of WatermelonDB.
+
+```typescript
+const serverUrl = 'https://appv1.mattermost.com';
+
+beforeEach(async () => {
+    await DatabaseManager.init([serverUrl]);
+});
+
+afterEach(async () => {
+    await DatabaseManager.destroyServerDatabase(serverUrl);
+});
+```
+
+<Warning>
+Always set `extraLokiOptions: {autosave: false}` when you manually configure the LokiJS adapter. Without it, LokiJS schedules autosave timers that keep the Jest process alive after your tests finish, causing memory leaks and flaky CI runs.
+</Warning>
+
+Get the database and operator from `DatabaseManager` after initialization:
+
+```typescript
+const {database, operator} = DatabaseManager.serverDatabases[serverUrl]!;
+// or
+const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+```
+
+## End-to-end tests
+
+E2E tests use Detox and live in a separate `detox/` package. They are not part of the main `package.json` test scripts.
+
+```bash
+# iOS E2E
+npm run e2e:ios           # runs: cd detox && npm run e2e:ios-test
+
+# Android E2E
+npm run e2e:android       # runs: cd detox && npm run e2e:android-build && npm run e2e:android-test
+```
+
+Run E2E tests on a physical device or simulator/emulator against a live Mattermost server.
+
+## Running tests
+
+```bash
+# Run the full test suite
+npm test
+
+# Run a single file or pattern
+npm test -- app/actions/local/channel.test.ts
+
+# Run with coverage report
+npm test -- --coverage
+```
+
+<Note>
+Coverage collection targets `app/**/*.{js,jsx,ts,tsx}` but excludes `/components/` and `/screens/` from the coverage threshold (`coveragePathIgnorePatterns` in `jest.config.js`). Tests for critical screens and components are still valuable for regression safety even though they don't count toward coverage.
+</Note>
+
+## Writing quality tests
+
+### What to test
+
+- Business logic and branching conditions
+- Error handling paths (network failure, missing DB record, invalid server URL)
+- Integration points between actions, operators, and the database
+- Side effects: events emitted via `DeviceEventEmitter`, calls to `forceLogoutIfNecessary`, logging
+
+### What not to test
+
+- JavaScript language operators (`===`, `JSON.stringify`) or React/RxJS library behavior
+- Thin wrapper functions that only pass arguments through to another function
+- Multiple input variations when the function treats them identically (e.g., testing 0, 1, and 5 items when the function has no special case for counts)
+- Duplicate assertions — if test A already verifies X, don't add a test B that verifies only X
+
+### Test naming
+
+Use `it('should...')` format consistently:
+
+```typescript
+// good
+it('should return an error when the server URL is invalid')
+it('should persist the channel to the database on success')
+
+// avoid
+test('happy path')
+test('channel')
+```
+
+Check array lengths alongside individual items to catch unexpected extra elements:
+
+```typescript
+expect(results).toHaveLength(2);
+expect(results[0].id).toBe(expectedId);
+```

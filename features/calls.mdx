@@ -1,0 +1,194 @@
+---
+title: "Voice and Video Calls in the Mattermost Mobile App"
+description: "How Mattermost mobile implements WebRTC-based voice and video calls, in-call controls, host controls, recording, and the background foreground service."
+---
+
+The Mattermost mobile app integrates real-time voice and video calling through the `com.mattermost.calls` server plugin. The entire Calls feature lives in `app/products/calls/` as a self-contained product module and uses `react-native-webrtc` for media transport and `@mattermost/calls` for signalling types.
+
+<Note>
+Calls is a product module located at `app/products/calls/`. All Calls-specific API requests use the `ClientCalls` mixin from `app/products/calls/client/rest.ts` instead of calling `client.doFetch()` directly from action files. See the ClientMix pattern section below for details.
+</Note>
+
+## Server requirements
+
+The Calls plugin must be installed and enabled on your Mattermost server. The mobile client checks the plugin version at startup:
+
+```typescript
+// app/constants/calls.ts
+const RequiredServer = {
+  FULL_VERSION: '6.3.0',
+  MAJOR_VERSION: 6,
+  MIN_VERSION: 3,
+  PATCH_VERSION: 0,
+};
+
+const HostControlsCallsVersion = {
+  FULL_VERSION: '0.27.0',
+  MAJOR_VERSION: 0,
+  MIN_VERSION: 27,
+  PATCH_VERSION: 0,
+};
+
+const PluginId = 'com.mattermost.calls';
+```
+
+`loadConfig` in `app/products/calls/actions/calls.ts` fetches the plugin configuration and version on first launch and then refreshes every 20 minutes (`RefreshConfigMillis`).
+
+## Starting a call
+
+<Steps>
+  <Step title="Join-call banner">
+    When a call is active in a channel, the Channel screen renders a `FloatingCallContainer` banner. The banner appears whenever `showJoinCallBanner`, `isInACall`, or `showIncomingCalls` is true on the `Channel` component props.
+  </Step>
+  <Step title="Incoming call notification">
+    For direct and group calls, an incoming-call notification is delivered as a push notification with sub-type `calls` (`NOTIFICATION_SUB_TYPE.CALLS` from `app/constants/push_notification.ts`). Tapping it deep-links into the call.
+  </Step>
+  <Step title="Connect">
+    `joinCall` in `app/products/calls/actions/calls.ts` creates a `CallsConnection` via `newConnection()` and registers WebSocket event handlers. The connection object manages the underlying WebRTC peer connection through `react-native-webrtc`.
+  </Step>
+</Steps>
+
+## WebSocket events
+
+The Calls plugin communicates state changes via custom WebSocket events. All event names are prefixed with `custom_com.mattermost.calls_` and are defined in `app/constants/websocket.ts`:
+
+```typescript
+CALLS_CALL_START:    'custom_com.mattermost.calls_call_start'
+CALLS_CALL_END:      'custom_com.mattermost.calls_call_end'
+CALLS_USER_JOINED:   'custom_com.mattermost.calls_user_joined'
+CALLS_USER_LEFT:     'custom_com.mattermost.calls_user_left'
+CALLS_USER_MUTED:    'custom_com.mattermost.calls_user_muted'
+CALLS_USER_UNMUTED:  'custom_com.mattermost.calls_user_unmuted'
+CALLS_USER_VOICE_ON: 'custom_com.mattermost.calls_user_voice_on'
+CALLS_SCREEN_ON:     'custom_com.mattermost.calls_user_screen_on'
+CALLS_SCREEN_OFF:    'custom_com.mattermost.calls_user_screen_off'
+CALLS_HOST_CHANGED:  'custom_com.mattermost.calls_call_host_changed'
+CALLS_JOB_STATE:     'custom_com.mattermost.calls_call_job_state'
+CALLS_CAPTION:       'custom_com.mattermost.calls_caption'
+```
+
+Handlers in `app/products/calls/connection/websocket_event_handlers.ts` consume these events and update the ephemeral Calls state store in `app/products/calls/state/`.
+
+## In-call features
+
+The `CallScreen` (`app/products/calls/screens/call_screen/call_screen.tsx`) renders all controls for an active call. It uses `RTCView` from `react-native-webrtc` for video tiles and `InCallManager` from `react-native-incall-manager` for audio routing.
+
+<CardGroup cols={2}>
+  <Card title="Mute / Unmute" icon="microphone">
+    `muteMyself` and `unmuteMyself` actions toggle the local audio track and send the corresponding WebSocket signal.
+  </Card>
+  <Card title="Video" icon="video">
+    Video tiles are rendered with `RTCView`. Each participant is shown as a `ParticipantCard`.
+  </Card>
+  <Card title="Screen Share" icon="display">
+    The `setScreenShareURL` action stores the share stream URL. The `CallScreen` renders the shared screen in a dedicated view.
+  </Card>
+  <Card title="Reactions" icon="face-smile">
+    `ReactionBar` in the call screen lets participants send emoji reactions. A `REACTION_TIMEOUT` of 10 seconds controls how long each reaction displays. The reaction limit per call is 20 (`REACTION_LIMIT`).
+  </Card>
+  <Card title="Raise Hand" icon="hand">
+    `CALLS_USER_RAISE_HAND` and `CALLS_USER_UNRAISE_HAND` WebSocket events track raised hands. `getHandsRaised` utility returns the sorted list of raised-hand sessions.
+  </Card>
+  <Card title="Captions" icon="closed-captioning">
+    Live captions are delivered via `CALLS_CAPTION` events. A `CAPTION_TIMEOUT` of 5 seconds clears stale captions from the screen.
+  </Card>
+</CardGroup>
+
+## Host controls
+
+Host controls are available when the calls plugin version is ≥ `0.27.0`. The `HostControlsCallsVersion` constant in `app/constants/calls.ts` gates this feature. The `ClientCallsMix` interface in `app/products/calls/client/rest.ts` exposes all host control API calls:
+
+```typescript
+hostMake(callId: string, newHostId: string)   // Transfer host role
+hostMute(callId: string, sessionId: string)   // Mute a participant
+hostMuteOthers(callId: string)                // Mute all except self
+hostScreenOff(callId: string, sessionId: string) // Stop participant screen share
+hostLowerHand(callId: string, sessionId: string) // Lower a raised hand
+hostRemove(callId: string, sessionId: string)    // Remove participant from call
+```
+
+## Recording
+
+Recording is managed through the `startCallRecording` and `stopCallRecording` API calls. Job state updates arrive via the `CALLS_JOB_STATE` WebSocket event. The recording job type constant is:
+
+```typescript
+// app/constants/calls.ts
+const JOB_TYPE_RECORDING    = 'recording';
+const JOB_TYPE_TRANSCRIBING = 'transcribing';
+const JOB_TYPE_CAPTIONING   = 'captioning';
+```
+
+When recording starts, the app shows a `recordingAlert`. After recording ends, a `recordingWillBePostedAlert` informs all participants that the recording will be posted as a file attachment in the channel.
+
+## Background service on Android
+
+On Android, an active call keeps the microphone accessible while the app is in the background using `@voximplant/react-native-foreground-service`. The service is defined in `app/products/calls/connection/foreground_service.ts`:
+
+```typescript
+// Notification channel for the foreground service
+const channelConfig = {
+  id: 'calls_channel',
+  name: 'Mattermost',
+  description: 'Mattermost Calls microphone while app is in the background',
+  enableVibration: false,
+};
+
+// Service notification shown while in-call
+const notificationConfig = {
+  channelId: 'calls_channel',
+  id: 345678,
+  title: 'Mattermost',
+  text: 'Mattermost Calls Microphone',
+  button: 'Stop',
+};
+```
+
+`foregroundServiceStart()` is called when a call connection is established; `foregroundServiceStop()` is called when the user leaves the call. This ensures Android does not kill the app process while a call is active.
+
+On iOS, the system permits background audio without a foreground service notification.
+
+## Ringtones
+
+Incoming calls play an audio ringtone. The available ringtones are defined as an enum in `app/constants/calls.ts`:
+
+```typescript
+export enum Ringtone {
+  Calm     = 'Calm',
+  Dynamic  = 'Dynamic',
+  Urgent   = 'Urgent',
+  Cheerful = 'Cheerful',
+}
+
+const RINGTONE_DEFAULT = Ringtone.Calm;
+const RING_LENGTH      = 30000; // 30 seconds
+```
+
+## The ClientMix pattern for Calls API calls
+
+<Tip>
+Product-specific API calls live in `client/rest.ts` within the product folder and use the **ClientMix** mixin pattern. `ClientCalls` in `app/products/calls/client/rest.ts` is a function that takes a superclass and returns a class that extends it with Calls-specific methods. `NetworkManager` mixes this into the base `Client` class so every server client automatically has Calls methods available via the `ClientCallsMix` interface.
+</Tip>
+
+```typescript
+// app/products/calls/client/rest.ts (simplified)
+export interface ClientCallsMix {
+  getEnabled: () => Promise<Boolean>;
+  getCalls: (groupLabel?: RequestGroupLabel) => Promise<CallChannelState[]>;
+  getCallForChannel: (channelId: string) => Promise<CallChannelState>;
+  getCallsConfig: (groupLabel?: RequestGroupLabel) => Promise<CallsConfig>;
+  getVersion: (groupLabel?: RequestGroupLabel) => Promise<CallsVersionInfo>;
+  enableChannelCalls: (channelId: string, enable: boolean) => Promise<CallChannelState>;
+  endCall: (channelId: string) => Promise<ApiResp>;
+  genTURNCredentials: () => Promise<RTCIceServer[]>;
+  startCallRecording: (callId: string) => Promise<ApiResp | CallJobState>;
+  stopCallRecording: (callId: string) => Promise<ApiResp | CallJobState>;
+  dismissCall: (channelId: string) => Promise<ApiResp>;
+}
+```
+
+To use Calls API methods in an action file, get the client from `NetworkManager` and call the method directly:
+
+```typescript
+const client = NetworkManager.getClient(serverUrl);
+const config = await client.getCallsConfig();
+```

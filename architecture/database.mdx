@@ -1,0 +1,212 @@
+---
+title: "Database Architecture: Dual WatermelonDB System"
+description: "How the app database and per-server databases work, the DatabaseManager singleton, operators, query layer, and schema versioning guidelines."
+---
+
+The Mattermost mobile app uses **two separate SQLite databases** via [WatermelonDB](https://nozbe.github.io/WatermelonDB/): a single global **app database** that stores the server list and app-level settings, and one **server database per connected Mattermost server** that stores channels, users, posts, and all server-specific data. The `DatabaseManager` singleton (`app/database/manager/index.ts`) owns and manages all instances.
+
+## Database locations
+
+| Platform | Path |
+|---|---|
+| iOS | App Group shared directory (accessible by the Share Extension) |
+| Android | `${documentDirectory}/databases/` |
+
+On iOS the databases live in the App Group container so the native Share Extension can access them. On Android, each database file is stored as `<url-safe-base64-of-server-url>.db` alongside `.db-shm` and `.db-wal` WAL files.
+
+## App database vs server database
+
+<Tabs>
+  <Tab title="App Database">
+    There is exactly **one** app database, named `app.db`. It is created on first launch and never deleted.
+
+    **Tables**
+
+    | Table | Model | Purpose |
+    |---|---|---|
+    | `info` | `InfoModel` | App version number and build number |
+    | `global` | `GlobalModel` | Key-value store for app-wide settings (e.g. tablet sidebar state) |
+    | `servers` | `ServersModel` | One row per connected server: URL, display name, `db_path`, `last_active_at`, `identifier` |
+
+    **Schema version:** `1` (defined in `app/database/schema/app/index.ts`)
+
+    The `ServersModel` tracks which server database file corresponds to which URL:
+
+    ```typescript
+    // app/database/models/app/servers.ts
+    export default class ServersModel extends Model {
+        static table = 'servers';
+
+        @field('db_path') dbPath!: string;
+        @field('display_name') displayName!: string;
+        @field('url') url!: string;
+        @field('last_active_at') lastActiveAt!: number;
+        @field('identifier') identifier!: string;
+    }
+    ```
+  </Tab>
+  <Tab title="Server Database">
+    One server database is created for each connected server. The file name is the URL-safe base64 encoding of the server URL. Server databases are stored in `DatabaseManager.serverDatabases` keyed by server URL.
+
+    **Schema version:** `19` (defined in `app/database/schema/server/index.ts`)
+
+    **Core tables** (37 total, including product tables):
+
+    | Table | Purpose |
+    |---|---|
+    | `channel` | Channel metadata |
+    | `channel_membership` | Per-user channel membership |
+    | `post` | Individual posts |
+    | `posts_in_channel` | Ordered post ranges per channel |
+    | `thread` / `thread_participant` | Threaded reply data |
+    | `team` / `team_membership` | Team and membership data |
+    | `user` | User profiles |
+    | `system` | Server config key-value pairs |
+    | `preference` | Per-user preference rows |
+    | `draft` | Unsent message drafts |
+    | `file` | File attachment metadata |
+    | `reaction` | Emoji reactions |
+
+    Product modules add their own tables: `ai_bot`, `ai_thread` (Agents), `playbook_run`, `playbook_checklist`, and related tables (Playbooks).
+  </Tab>
+</Tabs>
+
+## DatabaseManager singleton
+
+`DatabaseManager` (`app/database/manager/index.ts`) is the single entry point for all database access. You should never instantiate `Database` directly — always go through `DatabaseManager`.
+
+**Initialisation** — called once at app startup with the list of known server URLs:
+
+```typescript
+// app/database/manager/index.ts (simplified)
+public init = async (serverUrls: string[]): Promise<void> => {
+    await this.createAppDatabase();
+    for await (const serverUrl of serverUrls) {
+        await this.initServerDatabase(serverUrl);
+    }
+};
+```
+
+**Accessing a server's database and operator** — use inside a `try/catch`; throws if the server is not registered:
+
+```typescript
+// Throws Error if serverUrl database not found
+const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+
+// Throws Error if app database not found
+const {database, operator} = DatabaseManager.getAppDatabaseAndOperator();
+```
+
+**Creating a new server connection:**
+
+```typescript
+const serverDatabase = await DatabaseManager.createServerDatabase({
+    config: {
+        dbName: serverUrl,
+        dbType: DatabaseType.SERVER,
+        displayName: 'My Server',
+        serverUrl,
+    },
+});
+```
+
+## Operators pattern
+
+Data from the API never goes directly into the database. It flows through an **operator**, which coordinates transformers, handlers, and comparators:
+
+```
+API response
+    └─► Operator (AppDataOperator / ServerDataOperator)
+            └─► Handler  (e.g. handleChannels, handlePosts)
+                    └─► Transformer  (shapes raw API data → WatermelonDB records)
+                            └─► Comparator  (decides create vs update)
+                                    └─► database.batch([...preparedRecords])
+```
+
+<Warning>
+Sync handlers must cover the **full lifecycle: create, update, AND delete**. When you sync a collection from the server, compare the full set of existing DB records against the incoming data and call `prepareDestroyPermanently()` on any records that are no longer present on the server. Never write a handler that only creates or updates.
+</Warning>
+
+## Query layer
+
+The `app/queries/` directory exports four families of helpers for each entity type:
+
+| Prefix | Return type | Use case |
+|---|---|---|
+| `query*` | `Query<Model>` | Pass to WatermelonDB observers or `fetch()` later |
+| `observe*` | `Observable<T>` | Subscribe in a component via `useObservable` or `withObservables` |
+| `get*` | `Promise<T>` | One-shot async read |
+| `prepare*` | `Promise<Model[]>` | Build prepared records for a `database.batch()` call |
+
+Example:
+
+```typescript
+import {observeChannel} from '@queries/servers/channel';
+import {getPostById} from '@queries/servers/post';
+import {queryAllUsers} from '@queries/servers/user';
+
+// Reactive subscription
+const channel$ = observeChannel(database, channelId);
+
+// One-shot fetch
+const post = await getPostById(database, postId);
+
+// WatermelonDB Query (not yet executed)
+const usersQuery = queryAllUsers(database);
+```
+
+## Schema versioning
+
+Each database type carries an integer `version` in its schema definition. When you add or modify tables you **must** bump the version and provide a migration:
+
+<Steps>
+  <Step title="Bump the version">
+    Increment the `version` number in the schema file.
+
+    ```typescript
+    // app/database/schema/server/index.ts
+    export const serverSchema: AppSchema = appSchema({
+        version: 20, // was 19
+        tables: [ /* ... */ ],
+    });
+    ```
+  </Step>
+  <Step title="Add a migration">
+    Add a new migration entry in `app/database/migration/server/index.ts` (or `app/` for the app database) that describes the changes introduced in the new version.
+  </Step>
+  <Step title="Update the schema documentation">
+    Update `docs/database/server/server.md` (or `docs/database/app_database/app-database.md`) to reflect the new or modified tables.
+  </Step>
+</Steps>
+
+<Note>
+The `DatabaseManager` hooks into WatermelonDB's `migrationEvents` to emit `DeviceEventEmitter` events on `MIGRATION_STARTED`, `MIGRATION_SUCCESS`, and `MIGRATION_ERROR` — useful for showing a progress indicator during upgrades.
+</Note>
+
+## Sync handler lifecycle
+
+When writing a handler that synchronises a collection of records from the server, always implement all three cases:
+
+```typescript
+// Pseudocode pattern used throughout app/database/operator/server_data_operator/handlers/
+const existingRecords = await queryMyRecords(database).fetch();
+const existingById = new Map(existingRecords.map((r) => [r.id, r]));
+
+const toCreate: MyModel[] = [];
+const toUpdate: MyModel[] = [];
+
+for (const item of incomingItems) {
+    const existing = existingById.get(item.id);
+    if (existing) {
+        toUpdate.push(/* prepare update */);
+        existingById.delete(item.id);
+    } else {
+        toCreate.push(/* prepare create */);
+    }
+}
+
+// Records still in existingById were not in the server response → delete them
+const toDelete = [...existingById.values()].map((r) => r.prepareDestroyPermanently());
+
+await database.batch(...toCreate, ...toUpdate, ...toDelete);
+```

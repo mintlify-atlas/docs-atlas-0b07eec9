@@ -1,0 +1,423 @@
+---
+title: "Code Guidelines for Mattermost Mobile Contributors"
+description: "TypeScript, React, styling, error handling, and import conventions enforced in the Mattermost Mobile React Native codebase. Violations fail CI."
+---
+
+The Mattermost Mobile codebase enforces a consistent set of conventions through ESLint and TypeScript strict mode. Many of the rules below are configured as errors in `eslint.config.mjs`, so violations will fail CI. Read this page before submitting your first pull request.
+
+## TypeScript
+
+### Prefer const objects over enums
+
+Enums are not tree-shakeable in TypeScript. Use a `const` object with a companion type instead:
+
+```typescript
+// good
+export const Status = {
+    Pending: 0,
+    Active: 1,
+    Done: 2,
+} as const;
+export type Status = typeof Status[keyof typeof Status];
+
+// avoid
+enum Status {
+    Pending = 0,
+    Active = 1,
+    Done = 2,
+}
+```
+
+### Use `??` instead of `||` for nullish fallbacks
+
+`||` treats `0`, `''`, and `false` as falsy. Use `??` when you only want to fall back on `null` or `undefined`:
+
+```typescript
+// good
+const count = metadata?.followers?.length ?? 0;
+const label = user.nickname ?? user.username;
+
+// avoid — incorrectly returns fallback when count is 0
+const count = metadata?.followers?.length || 0;
+```
+
+### Avoid non-null assertions
+
+Use optional chaining instead of the `!` operator:
+
+```typescript
+// good
+const length = metadata?.followers?.length ?? 0;
+
+// avoid
+const length = metadata!.followers!.length;
+```
+
+Trust well-formed data from typed APIs — don't add defensive null checks when the TypeScript types already guarantee existence.
+
+### Use `ComponentProps` for prop types
+
+Type function parameters with `ComponentProps<typeof Component>` rather than `as const` workarounds:
+
+```typescript
+import {type ComponentProps} from 'react';
+import MyComponent from './my_component';
+
+type Props = ComponentProps<typeof MyComponent>;
+```
+
+## React and hooks
+
+### Use `useDidMount` for mount-only effects
+
+Never write `useEffect(fn, [])` with an `eslint-disable` comment. Use `useDidMount` from `@hooks/did_mount` instead — it communicates intent and contains the single exhaustive-deps exception:
+
+```typescript
+import useDidMount from '@hooks/did_mount';
+
+// good
+useDidMount(() => {
+    loadInitialData();
+});
+
+// avoid
+// eslint-disable-next-line react-hooks/exhaustive-deps
+useEffect(() => {
+    loadInitialData();
+}, []);
+```
+
+### `react-hooks/exhaustive-deps` is enforced as an error
+
+Every dependency used inside a `useEffect`, `useCallback`, or `useMemo` must appear in the dependency array. Missing dependencies fail CI. When you intentionally omit a dependency, use one of the dedicated hooks:
+
+| Situation | Hook |
+|---|---|
+| Run only on mount | `useDidMount` from `@hooks/did_mount` |
+| Compute a value only once | `useInitialValue` from `@hooks/initial_value` |
+| Stable refs or dispatch functions | Add `eslint-disable` with an explanation comment |
+
+### `useCallback` and `useMemo`
+
+Use `useCallback` for functions you pass as props to child components or to list-rendering callbacks. Don't use it for functions called only within the same component's render cycle.
+
+Use `useMemo` only for computationally expensive derivations or for objects passed as props to children. Don't reach for `useMemo` as a default — most values don't need it.
+
+```typescript
+// good — memoize a callback passed to a child
+const handlePress = useCallback(() => {
+    onPress(item.id);
+}, [item.id, onPress]);
+
+// avoid — useMemo on a cheap string operation
+const label = useMemo(() => `${firstName} ${lastName}`, [firstName, lastName]);
+```
+
+### Extract static objects outside components
+
+Objects created inline on every render create new references on every render, which breaks memoization and triggers unnecessary re-renders in children:
+
+```typescript
+// good — defined once at module level
+const HIT_SLOP = {top: 8, bottom: 8, left: 8, right: 8};
+const CONTENT_STYLE = {paddingHorizontal: 16};
+
+export function MyButton({onPress}: Props) {
+    return <Pressable hitSlop={HIT_SLOP} style={CONTENT_STYLE} onPress={onPress} />;
+}
+
+// avoid — new object on every render
+export function MyButton({onPress}: Props) {
+    return <Pressable hitSlop={{top: 8, bottom: 8, left: 8, right: 8}} onPress={onPress} />;
+}
+```
+
+## React Native and UI
+
+### Never use `TouchableOpacity`
+
+Always use `Pressable` instead. Every `Pressable` must provide visual pressed feedback via the style callback:
+
+```typescript
+// good
+<Pressable
+    onPress={handlePress}
+    style={({pressed}) => [styles.button, pressed && {opacity: 0.72}]}
+>
+    <Text style={styles.label}>Submit</Text>
+</Pressable>
+
+// avoid — TouchableOpacity is banned
+<TouchableOpacity onPress={handlePress}>
+    <Text>Submit</Text>
+</TouchableOpacity>
+
+// avoid — Pressable without pressed feedback
+<Pressable onPress={handlePress} style={styles.button}>
+    <Text style={styles.label}>Submit</Text>
+</Pressable>
+```
+
+A `Pressable` with no pressed state feedback feels broken to the user.
+
+### Always use `typography()` for text styles
+
+Never write raw `fontSize`, `fontWeight`, or `fontFamily` values in styles. Use `typography()` from `@utils/typography`:
+
+```typescript
+import {typography} from '@utils/typography';
+
+const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
+    title: {
+        color: theme.centerChannelColor,
+        ...typography('Heading', 300, 'SemiBold'),
+    },
+    body: {
+        color: theme.centerChannelColor,
+        ...typography('Body', 200, 'Regular'),
+    },
+}));
+```
+
+### Use `react-native-reanimated` for animations
+
+Never use the built-in `Animated` API. `react-native-reanimated` runs on the UI thread and avoids JS bridge bottlenecks:
+
+```typescript
+import Animated, {withTiming, useSharedValue, useAnimatedStyle} from 'react-native-reanimated';
+
+const opacity = useSharedValue(0);
+const animatedStyle = useAnimatedStyle(() => ({opacity: opacity.value}));
+
+// animate
+opacity.value = withTiming(1, {duration: 300});
+```
+
+Use `withTiming()` consistently for both the open and close states of an animation.
+
+### Use `Platform.select()` for platform-specific values
+
+```typescript
+// good
+const shadowStyle = Platform.select({
+    ios: {shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 4},
+    android: {elevation: 2},
+});
+
+// avoid
+const shadowStyle = Platform.OS === 'ios'
+    ? {shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 4}
+    : {elevation: 2};
+```
+
+### Use `FormattedText` for static translated strings
+
+```typescript
+// good — static string with no dynamic content
+<FormattedText
+    id="channel.header.members"
+    defaultMessage="Members"
+    style={styles.label}
+/>
+
+// use intl.formatMessage only when dynamic content prevents FormattedText
+const title = intl.formatMessage(
+    {id: 'channel.header.dm_title', defaultMessage: 'Direct message with {name}'},
+    {name: user.displayName},
+);
+<Text style={styles.title}>{title}</Text>
+```
+
+## Styling
+
+### Use `makeStyleSheetFromTheme`
+
+`StyleSheet.create` adds no benefit when you use `makeStyleSheetFromTheme` — just return a plain object:
+
+```typescript
+// good
+const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
+    container: {
+        flex: 1,
+        backgroundColor: theme.centerChannelBg,
+    },
+}));
+
+// unnecessary — StyleSheet.create is redundant here
+const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) =>
+    StyleSheet.create({
+        container: {
+            flex: 1,
+            backgroundColor: theme.centerChannelBg,
+        },
+    }),
+);
+```
+
+### Place `getStyleSheet` near the top of the file
+
+Define `getStyleSheet` after imports and before interfaces or component declarations:
+
+```typescript
+import React from 'react';
+import {View} from 'react-native';
+import {makeStyleSheetFromTheme} from '@utils/theme';
+
+// getStyleSheet goes here — after imports, before component
+const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
+    container: {backgroundColor: theme.centerChannelBg},
+}));
+
+type Props = { ... };
+
+export function MyComponent({}: Props) { ... }
+```
+
+## Error handling and logging
+
+Use the logging utilities from `@utils/log` — never `console.error`, `console.log`, or `console.debug`:
+
+```typescript
+import {logError, logDebug} from '@utils/log';
+
+async function fetchData(serverUrl: string) {
+    try {
+        const data = await client.getData();
+        return {data};
+    } catch (error) {
+        logError('error on fetchData', error);
+        return {error};
+    }
+}
+```
+
+Always prefix log messages with the function or class name so you can trace the source in logs:
+
+```typescript
+logError('error on ChannelList.loadMore', error);
+logDebug('fetchMissingProfiles: no profiles to fetch, returning early');
+```
+
+Log on early returns in handlers so no-ops are traceable:
+
+```typescript
+if (!items.length) {
+    logDebug('handlePlaybookRuns: empty input, skipping');
+    return;
+}
+```
+
+Do not log sensitive information such as tokens, passwords, or user-identifiable data.
+
+## Import organization
+
+ESLint enforces import order via `import/order`. Group imports in this order: built-in → external → internal path aliases → parent → sibling → index → type. A blank line separates each group.
+
+Consolidate all imports from the same module into a single statement. Use the inline `type` keyword for type-only imports rather than a separate `import type` statement:
+
+```typescript
+// good — single statement, inline type keyword
+import {StreamingEvents, type StreamingState} from '@agents/types';
+import {logError, logDebug} from '@utils/log';
+
+// avoid — separate import type statement
+import {StreamingEvents} from '@agents/types';
+import type {StreamingState} from '@agents/types';
+```
+
+Remove all unused imports. ESLint enforces `no-unused-vars` as an error — unused imports fail CI.
+
+Run `npm run fix` before committing to auto-fix import ordering and other auto-fixable ESLint issues.
+
+## Common mistakes to avoid
+
+<AccordionGroup>
+  <Accordion title="Using Object.hasOwn()">
+    React Native's JavaScript engine does not support ES2022+ features like `Object.hasOwn()`. Use the `in` operator instead:
+
+    ```typescript
+    // correct
+    if ('key' in obj) { ... }
+
+    // will crash at runtime
+    if (Object.hasOwn(obj, 'key')) { ... }
+    ```
+  </Accordion>
+
+  <Accordion title="Creating new arrays or objects in render">
+    Inline array and object literals create new references on every render. When you pass them as props, children receive a new reference every time and re-render unnecessarily:
+
+    ```typescript
+    // avoid — new array on every render
+    <FlatList data={[...items, extraItem]} ... />
+
+    // good — compute outside render or memoize
+    const data = useMemo(() => [...items, extraItem], [items, extraItem]);
+    <FlatList data={data} ... />
+    ```
+  </Accordion>
+
+  <Accordion title="Redundant array length checks">
+    If you have already checked that `array.length >= 3`, indices 0, 1, and 2 are guaranteed to exist. Don't add another existence check:
+
+    ```typescript
+    // avoid — index 0 is guaranteed after the length check
+    if (results.length >= 1 && results[0]) {
+        doSomething(results[0]);
+    }
+
+    // good
+    if (results.length >= 1) {
+        doSomething(results[0]);
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Using TouchableOpacity">
+    `TouchableOpacity` is banned across the codebase. Replace every usage with `Pressable` and add a pressed-state style:
+
+    ```typescript
+    // banned
+    <TouchableOpacity onPress={submit}>...</TouchableOpacity>
+
+    // correct
+    <Pressable
+        onPress={submit}
+        style={({pressed}) => [styles.button, pressed && {opacity: 0.72}]}
+    >
+        ...
+    </Pressable>
+    ```
+  </Accordion>
+
+  <Accordion title="Duplicate conditional branches">
+    When two branches of a conditional return the same result, consolidate them:
+
+    ```typescript
+    // avoid — both branches do the same thing
+    if (isAdmin && hasPermission) {
+        return defaultValue;
+    }
+    if (isAdmin && !hasPermission) {
+        return defaultValue;
+    }
+
+    // good
+    if (isAdmin) {
+        return defaultValue;
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Pre-commit checks
+
+The pre-commit hook runs ESLint and incremental TypeScript type checking automatically on every commit. Run these manually before pushing to catch issues early:
+
+```bash
+# Auto-fix ESLint issues (import order, formatting, etc.)
+npm run fix
+
+# Full TypeScript type check
+npm run tsc
+```

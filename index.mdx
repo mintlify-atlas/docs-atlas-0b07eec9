@@ -1,97 +1,44 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Mattermost Mobile: React Native App for iOS & Android"
+description: "Mattermost Mobile is an open-source React Native app for iOS and Android that brings team messaging, calls, and AI collaboration to your fingertips."
 ---
 
-## Setting up
+Mattermost Mobile is the official iOS and Android client for Mattermost — the open-source, self-hosted team messaging platform. Built with React Native, it delivers real-time messaging, voice/video calls, AI-powered agents, and threaded discussions to mobile devices while supporting enterprise deployments with EMM and custom push notification services.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Introduction" icon="book-open" href="/introduction">
+    Learn what Mattermost Mobile is, its key features, and system requirements.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Set up your development environment and run the app in minutes.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Architecture Overview" icon="sitemap" href="/architecture/overview">
+    Understand the app's dual-database system, navigation, and product modules.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Build for iOS & Android" icon="mobile" href="/building/ios">
+    Build and distribute the app using Fastlane for App Store and Play Store.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Explore the docs
 
-Everything you need to create world-class documentation.
-
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={2}>
+  <Card title="Database Architecture" icon="database" href="/architecture/database">
+    Deep dive into the WatermelonDB dual-database system powering offline support.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Channels & Messaging" icon="message" href="/features/channels-messaging">
+    Explore how real-time messaging, threads, and drafts work in the app.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Calls (Voice & Video)" icon="phone" href="/features/calls">
+    Learn how WebRTC-based calls are integrated into the mobile experience.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="AI Agents" icon="robot" href="/features/ai-agents">
+    Discover the streaming AI agent integration and how to work with it.
   </Card>
-</Columns>
-
-## Need inspiration?
-
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+  <Card title="Push Notifications" icon="bell" href="/building/push-notifications">
+    Set up your own Mattermost Push Notification Service for self-compiled builds.
+  </Card>
+  <Card title="Contributing" icon="code-pull-request" href="/contributing/testing">
+    Learn how to write tests, follow code guidelines, and contribute to the project.
+  </Card>
+</CardGroup>

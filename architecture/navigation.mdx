@@ -1,0 +1,213 @@
+---
+title: "Navigation Architecture: react-native-navigation v7"
+description: "How screens are registered, pushed, shown as modals, and overlaid using react-native-navigation v7, plus the Share Extension's React Navigation exception."
+---
+
+The main Mattermost mobile app uses **react-native-navigation (RNN) v7** — not React Navigation — for all in-app navigation. Each screen is an independently registered React component. The `NavigationStore` singleton (`app/store/navigation_store.ts`) mirrors the current stack so you can query the visible screen at any time without making a native call.
+
+<Note>
+The **Share Extension** on Android uses React Navigation, not react-native-navigation. The iOS Share Extension is a fully native Swift/SwiftUI implementation. Neither extension shares the screen registration described here.
+</Note>
+
+## Screen registration
+
+Screens are registered **lazily** using `Navigation.setLazyComponentRegistrator` in `app/screens/index.tsx`. When RNN first needs a screen it calls the registrator, which requires the module and wraps it in a chain of HOCs before calling `Navigation.registerComponent`.
+
+The standard HOC chain applied to most screens is:
+
+```typescript
+// app/screens/index.tsx
+Navigation.registerComponent(
+    screenName,
+    () => withGestures(withSafeAreaInsets(withManagedConfig(screen))),
+);
+```
+
+Screens that need server database access are additionally wrapped with `withServerDatabase`:
+
+```typescript
+case Screens.CHANNEL:
+    screen = withServerDatabase(require('@screens/channel').default);
+    break;
+```
+
+Screens that only need i18n (typically the login flow) skip the database wrapper:
+
+```typescript
+case Screens.LOGIN:
+    screen = withIntl(require('@screens/login').default);
+    break;
+```
+
+Three screens are registered **eagerly** at startup (not lazily) in `registerScreens()`:
+
+```typescript
+// app/screens/index.tsx
+export function registerScreens() {
+    Navigation.registerComponent(Screens.ONBOARDING, () =>
+        withGestures(withIntl(withManagedConfig(onboardingScreen))));
+    Navigation.registerComponent(Screens.SERVER, () =>
+        withSafeAreaInsets(withGestures(withIntl(withManagedConfig(serverScreen)))));
+    Navigation.registerComponent(Screens.HOME, () =>
+        withGestures(withSafeAreaInsets(withServerDatabase(withManagedConfig(homeScreen)))));
+}
+```
+
+<Warning>
+Every component that can be shown or hidden independently **must** be registered as a screen. Unregistered components cannot be managed by RNN's lifecycle and will not receive proper mount/unmount events.
+</Warning>
+
+Product modules register their own screens through separate loader functions that are called from the lazy registrator:
+
+```typescript
+// app/screens/index.tsx (end of the switch)
+if (!screen) {
+    screen = loadAgentsScreen(screenName);
+}
+if (!screen) {
+    screen = loadPlaybooksScreen(screenName);
+}
+```
+
+## Showing screens
+
+`app/screens/navigation.ts` exports helper functions that wrap the underlying RNN API. You should always use these helpers rather than calling `Navigation.*` directly, because they apply consistent theme options, track the navigation stack in `NavigationStore`, and handle edge cases.
+
+<Tabs>
+  <Tab title="Push (stack navigation)">
+    Use `goToScreen` to push a new screen on top of the current stack. It reads the active component from `NavigationStore` and calls `Navigation.push`:
+
+    ```typescript
+    import {goToScreen} from '@screens/navigation';
+
+    goToScreen(Screens.CHANNEL_INFO, 'Channel Info', {channelId});
+    ```
+
+    If the target screen is already in the stack, `goToScreen` calls `Navigation.popTo` instead of pushing a duplicate.
+  </Tab>
+  <Tab title="Modal">
+    Use `showModal` to present a screen as a modal with a top bar:
+
+    ```typescript
+    import {showModal} from '@screens/navigation';
+
+    showModal(Screens.EDIT_POST, 'Edit Message', {postId});
+    ```
+
+    Use `showModalOverCurrentContext` for transparent overlay-style modals (e.g. reactions picker):
+
+    ```typescript
+    showModalOverCurrentContext(Screens.BOTTOM_SHEET, props, bottomSheetModalOptions(theme));
+    ```
+
+    Dismiss a specific modal with:
+
+    ```typescript
+    import {dismissModal} from '@screens/navigation';
+
+    await dismissModal({componentId: Screens.EDIT_POST});
+    ```
+  </Tab>
+  <Tab title="Overlay">
+    Overlays float above all other content without intercepting touches by default. Use `showOverlay` for notifications and review prompts:
+
+    ```typescript
+    import {showOverlay} from '@screens/navigation';
+
+    showOverlay(
+        Screens.IN_APP_NOTIFICATION,
+        {serverUrl, notificationId},
+    );
+    ```
+
+    Set `overlay: {interceptTouchOutside: true}` to block interaction with content beneath (e.g. Terms of Service):
+
+    ```typescript
+    showOverlay(Screens.TERMS_OF_SERVICE, {}, {overlay: {interceptTouchOutside: true}});
+    ```
+  </Tab>
+  <Tab title="Root reset">
+    Use `resetToHome`, `resetToSelectServer`, or `resetToOnboarding` to replace the entire navigation root:
+
+    ```typescript
+    import {resetToHome} from '@screens/navigation';
+
+    resetToHome({launchType: Launch.Normal});
+    ```
+
+    These functions call `Navigation.setRoot` and clear `NavigationStore`.
+  </Tab>
+</Tabs>
+
+## NavigationStore
+
+`NavigationStore` (`app/store/navigation_store.ts`) is a lightweight in-memory singleton that mirrors the RNN stack. It is updated by the command listener and screen-popped listener registered in `registerNavigationListeners()`.
+
+```typescript
+import NavigationStore from '@store/navigation_store';
+
+// Get the currently visible screen ID
+const visibleScreen = NavigationStore.getVisibleScreen();
+
+// Check whether any modal is open
+const hasModal = NavigationStore.hasModalsOpened();
+
+// Observe the visible screen as an RxJS Observable
+const visible$ = NavigationStore.getSubject().asObservable();
+```
+
+## Bottom sheets
+
+`bottomSheet` and `openAsBottomSheet` adapt their behaviour based on device type:
+
+- **Phone**: shows `Screens.BOTTOM_SHEET` as a `showModalOverCurrentContext` overlay.
+- **Tablet**: shows the same screen as a standard `showModal` with a close button in the top bar.
+
+```typescript
+import {bottomSheet} from '@screens/navigation';
+
+bottomSheet({
+    title: 'Options',
+    renderContent: () => <OptionsList />,
+    snapPoints: [1, '50%', '80%'],
+    theme,
+    closeButtonId: 'close-options',
+});
+```
+
+## Default navigation options
+
+RNN global defaults are set in `app/screens/navigation.ts`:
+
+```typescript
+Navigation.setDefaultOptions({
+    layout: {
+        // Phones are locked to portrait; tablets support all orientations
+        orientation: isTablet() ? allOrientations : portraitOrientation,
+    },
+    topBar: {
+        title: {
+            fontFamily: 'Metropolis-SemiBold',
+            fontSize: 18,
+            fontWeight: '600',
+        },
+    },
+});
+```
+
+## testID convention
+
+Components use hierarchical `testID` strings that trace the component tree from the outermost container to the specific element. Use dots to separate levels and include dynamic IDs where needed:
+
+```
+channel_list.category.CATEGORY_ID.channel_item.CHANNEL_ID.display_name
+channel.post_draft.send_action.send.button
+```
+
+This convention makes it straightforward to locate elements in Detox E2E tests and matches the patterns enforced across the codebase.
+
+## Share Extension
+
+The Android Share Extension (`share_extension/`) runs as a **separate JS bundle** and uses **React Navigation** for its internal navigation — not react-native-navigation. It shares utility code with the main app via `@share/*` path aliases, but none of the RNN screen registration or `NavigationStore` logic applies to it.
+
+The iOS Share Extension is a native Swift/SwiftUI app. It does not load the React Native bundle and has no overlap with the JS navigation system.

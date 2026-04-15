@@ -1,0 +1,160 @@
+---
+title: "Channels and Messaging in the Mattermost Mobile App"
+description: "How the Mattermost mobile app handles public, private, DM, and group channels, real-time messaging, threads, drafts, post options, and rich text rendering."
+---
+
+The Mattermost mobile app delivers full-featured team messaging across four channel types. Real-time updates arrive through a persistent WebSocket connection, posts render CommonMark markdown with syntax highlighting and LaTeX, and every message comes with a rich set of interaction options — all from a single screen registered as `channel.screen` in `app/screens/channel/`.
+
+<CardGroup cols={2}>
+  <Card title="Channel Types" icon="hashtag">
+    Public, private, direct message, and group message channels with per-channel notification preferences.
+  </Card>
+  <Card title="Real-Time Messaging" icon="bolt">
+    Persistent WebSocket connection delivers `posted`, `post_edited`, and `post_deleted` events without polling.
+  </Card>
+  <Card title="Threads" icon="message-lines">
+    Global Threads screen (`app/screens/global_threads/`) aggregates all followed threads across servers.
+  </Card>
+  <Card title="Drafts & Scheduled Posts" icon="clock">
+    Global Drafts screen (`app/screens/global_drafts/`) surfaces unsent drafts and scheduled posts in tabbed views.
+  </Card>
+  <Card title="Post Options" icon="ellipsis">
+    Bottom-sheet menu for reactions, replies, pinning, saving, editing, deleting, and permalink copying.
+  </Card>
+  <Card title="Markdown Rendering" icon="code">
+    CommonMark with code blocks, LaTeX, syntax highlighting via prismjs, and inline emoji.
+  </Card>
+</CardGroup>
+
+## Channel types
+
+The app supports all four Mattermost channel types. The active channel is tracked in the WatermelonDB server database and the `channelType` prop on the `Channel` component determines which features are visible.
+
+| Type | Description |
+|---|---|
+| **Public** (`O`) | Open to all team members; discoverable in the channel browser. |
+| **Private** (`P`) | Invite-only; membership is managed by channel admins. |
+| **Direct message** (`D`) | One-to-one conversation between two users. |
+| **Group message** (`G`) | Conversation between three or more users, without a formal channel name. |
+
+The `channelType` value is checked at render time in `channel.tsx` and related components to gate features like group-calls availability (`groupCallsAllowed`) and GM-as-DM conversion notices (`hasGMasDMFeature`).
+
+## Real-time messaging with WebSocket events
+
+Every server connection maintains one WebSocket per server URL through `WebsocketManager`. Incoming events are dispatched to handlers that write directly to the WatermelonDB server database, so the UI reacts via RxJS observables without any intermediate Redux store.
+
+Key messaging events from `app/constants/websocket.ts`:
+
+```typescript
+POSTED:       'posted'        // New post received
+POST_EDITED:  'post_edited'   // Post updated (also used for AI-agent tool results)
+POST_DELETED: 'post_deleted'  // Post removed
+TYPING:       'typing'        // User is typing indicator
+REACTION_ADDED:   'reaction_added'
+REACTION_REMOVED: 'reaction_removed'
+```
+
+When a `POST_DELETED_FOR_CHANNEL` `DeviceEventEmitter` event fires, the channel screen re-fetches posts for that channel via `fetchPostsForChannel` (`app/actions/remote/post.ts`).
+
+## Threads
+
+<Steps>
+  <Step title="Open a thread">
+    Tap a reply count indicator under any post to open the Thread screen (`app/screens/thread/thread.tsx`). The thread screen renders a `ThreadPostList` and a focused reply composer.
+  </Step>
+  <Step title="Follow a thread">
+    Tap **Follow** in the post options sheet. The `FollowThreadOption` component calls `updateThreadFollowing` in `app/actions/remote/thread.ts`.
+  </Step>
+  <Step title="View Global Threads">
+    Navigate to the **Threads** tab from the home screen. `app/screens/global_threads/global_threads.tsx` renders a `ThreadsList` component that queries all followed threads via WatermelonDB observables.
+  </Step>
+</Steps>
+
+Threads are also integrated into the post options sheet via the `FollowThreadOption` component from `@components/common_post_options`. The option only renders when `sourceScreen === Screens.CHANNEL` and a `thread` prop is provided.
+
+## Drafts and scheduled posts
+
+The `GlobalDraftsAndScheduledPosts` component (`app/screens/global_drafts/global_drafts.tsx`) renders a tabbed interface:
+
+- **Drafts tab** — `GlobalDraftsList` shows all unsent drafts from the current server.
+- **Scheduled Posts tab** — `GlobalScheduledPostList` shows posts queued for future delivery. The tab is only shown when `scheduledPostsEnabled` is `true`, which is controlled by the server feature flag.
+
+The `scheduledPostCount` prop on the Channel screen header drives a badge showing how many scheduled posts are pending in the current channel.
+
+Relevant WebSocket events for scheduled posts are defined in `app/constants/websocket.ts`:
+
+```typescript
+SCHEDULED_POST_CREATED: 'scheduled_post_created'
+SCHEDULED_POST_UPDATED: 'scheduled_post_updated'
+SCHEDULED_POST_DELETED: 'scheduled_post_deleted'
+```
+
+## Post options
+
+Long-pressing any post opens a bottom sheet built in `app/screens/post_options/post_options.tsx`. Available actions depend on the viewer's permissions and whether the post is a system message:
+
+| Option | Component | Condition |
+|---|---|---|
+| Add reaction | `ReactionBar` | `canAddReaction` |
+| Reply | `ReplyOption` | `canReply` |
+| Follow thread | `FollowThreadOption` | Channel screen with thread present |
+| Mark as unread | `MarkAsUnreadOption` | `canMarkAsUnread` |
+| Copy permalink | `CopyPermalinkOption` | Not a system post |
+| Save / Unsave | `SaveOption` | Not a system post |
+| Copy text | `CopyTextOption` | Post has message content |
+| Pin to channel | `PinChannelOption` | `canPin` |
+| Edit | `EditOption` | `canEdit` |
+| Delete | `DeletePostOption` | `canDelete` |
+| App bindings | `AppBindingsPostOptions` | Server app bindings present |
+
+Snap points for the bottom sheet are computed dynamically from the count of visible options plus the reaction picker height (`REACTION_PICKER_HEIGHT + REACTION_PICKER_MARGIN`).
+
+## Markdown rendering
+
+Posts are rendered using the `Markdown` component, which parses CommonMark to native React Native components. Required props are `baseTextStyle`, `value`, `theme`, and `location`; additional props like `textStyles`, `blockStyles`, and `enableLatex` are injected by a HOC.
+
+Supported rich-text features:
+
+- **Syntax highlighting** via prismjs for fenced code blocks
+- **LaTeX** — enabled via the `enableLatex` prop
+- **Inline emoji** — rendered as images from the emoji set
+- **Links** — routed through `openLink()` → deep-link system → `tryOpenURL()`
+
+<Note>
+The `Markdown` component renders CommonMark to native components. You cannot embed custom React components inline within the rendered text flow. Link handling goes through `app/utils/deep_link/`, so custom URL schemes require a matching deep-link handler to avoid error alerts.
+</Note>
+
+## Post priority
+
+Posts can carry a priority flag defined in `app/constants/post.ts`:
+
+```typescript
+export enum PostPriorityType {
+  STANDARD  = '',
+  URGENT    = 'urgent',
+  IMPORTANT = 'important',
+}
+
+export const PostPriorityColors = {
+  URGENT:    '#D24B4E',
+  IMPORTANT: '#5D89EA',
+};
+```
+
+The composer exposes a priority selector that sets the `PostPriorityType` value before the post is sent. Urgent posts display a red indicator; important posts display a blue indicator.
+
+## File attachments and gallery
+
+Attachments are fetched through `app/actions/remote/file.ts` and displayed in a gallery viewer. The `@mattermost/secure-pdf-viewer` native module handles PDF rendering in a sandboxed view.
+
+File actions are defined in `app/constants/files.ts` and follow the same remote-action pattern: fetch → persist in WatermelonDB → observe changes in the UI.
+
+## Search and find channels
+
+The home screen's Search tab (`app/screens/home/search/`) provides full-text post search and channel browsing. Remote search actions live in `app/actions/remote/search.ts`.
+
+## Custom emoji and reactions
+
+Custom emoji are synced via `app/actions/remote/custom_emoji.ts`. Reaction data is managed by `app/actions/remote/reactions.ts`, with `REACTION_ADDED` and `REACTION_REMOVED` WebSocket events providing real-time updates.
+
+The reaction bar in the post options sheet lets you quickly add one of the most-recently-used emoji, or open a full picker. The constant `REACTION_PICKER_HEIGHT` and `REACTION_PICKER_MARGIN` from `app/constants/reaction_picker.ts` are used when computing the bottom-sheet snap point.

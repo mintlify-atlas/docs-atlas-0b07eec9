@@ -1,0 +1,94 @@
+---
+title: "Mattermost Mobile: Open Source Team Messaging App"
+description: "Mattermost Mobile v2 is a React Native app for iOS 16.0+ and Android 7.0+ that brings secure team messaging, calls, and AI agents to your device."
+---
+
+Mattermost Mobile v2 is the official open-source mobile client for the Mattermost platform — a self-hostable, Slack-alternative used by thousands of organizations worldwide in 22 languages. Built with React Native, the app connects to your own Mattermost server and delivers real-time messaging, voice and video calls, AI-assisted workflows, and playbooks directly on iOS and Android.
+
+## Key Features
+
+<CardGroup cols={2}>
+  <Card title="Real-Time Messaging" icon="message">
+    Send and receive messages across channels, direct messages, and group conversations with real-time push notifications and WebSocket-powered sync.
+  </Card>
+  <Card title="Voice & Video Calls" icon="phone">
+    Make peer-to-peer and group calls via the built-in Calls product module, powered by WebRTC and the `@mattermost/calls` package.
+  </Card>
+  <Card title="AI Agents" icon="robot">
+    Interact with AI Agents (the Agents product module) for AI-assisted replies, reasoning streams, and tool-call workflows directly in channels.
+  </Card>
+  <Card title="Playbooks" icon="list-check">
+    Run structured incident-response and process playbooks from the Playbooks product module, with dedicated database models and run tracking.
+  </Card>
+  <Card title="File Sharing" icon="paperclip">
+    Upload, preview, and securely view images, documents, and PDFs — including a custom secure PDF viewer native module.
+  </Card>
+  <Card title="Multi-Server Support" icon="server">
+    Connect to multiple Mattermost servers simultaneously. Each server gets its own isolated WatermelonDB SQLite database for offline-capable data storage.
+  </Card>
+</CardGroup>
+
+## System Requirements
+
+| Platform | Minimum Version |
+|---|---|
+| iOS | 16.0+ |
+| Android | 7.0+ (API level 24+) |
+| Mattermost Server | 10.11.0+ (current ESR) |
+
+<Note>
+  If you self-compile the Mattermost Mobile apps, you must also deploy your own [Mattermost Push Notification Service](https://github.com/mattermost/mattermost-push-proxy/releases). Apps downloaded from the App Store and Play Store use Mattermost's hosted push proxy.
+</Note>
+
+## Architecture Highlights
+
+Mattermost Mobile v2 is built on **React Native 0.77.3** with the New Architecture explicitly disabled (`RCT_NEW_ARCH_ENABLED=0`). Key architectural decisions include:
+
+### Dual Database System (WatermelonDB)
+
+The app maintains two categories of SQLite databases managed by a `DatabaseManager` singleton:
+
+- **App Database** — one global database for app-level state and the server list (`app/database/models/app/`)
+- **Server Databases** — one isolated database per connected Mattermost server, storing channels, users, posts, and more (`app/database/models/server/`)
+
+This design enables full offline capability and fast reactive queries via WatermelonDB's RxJS-based observable layer.
+
+### Product Modules
+
+Modular features live under `app/products/` and own their database models, REST client extensions, and WebSocket event handlers:
+
+| Module | Path | Purpose |
+|---|---|---|
+| Calls | `app/products/calls/` | WebRTC voice/video calling |
+| AI Agents | `app/products/agents/` | AI-assisted messaging and tool execution |
+| Playbooks | `app/products/playbooks/` | Incident and process playbook runs |
+
+### Navigation
+
+The app uses **`react-native-navigation` v7** (Wix), where every screen is an independently registered component. This is distinct from the React Navigation library used only in the Android share extension.
+
+### Custom Native Modules
+
+Four in-tree native modules live under `libraries/@mattermost/`:
+
+- `@mattermost/rnutils` — orientation and notification utilities
+- `@mattermost/rnshare` — share extension integration
+- `@mattermost/hardware-keyboard` — external keyboard detection
+- `@mattermost/secure-pdf-viewer` — sandboxed PDF rendering
+
+## Download or Build
+
+You can get Mattermost Mobile in three ways:
+
+- **App Store (iOS):** [mattermost.com/mattermost-ios-app](https://mattermost.com/mattermost-ios-app/)
+- **Google Play Store (Android):** [mattermost.com/mattermost-android-app](https://mattermost.com/mattermost-android-app/)
+- **Self-compiled:** Follow the [developer setup guide](/setup/developer-environment) to build and sign your own binaries from source.
+
+### Beta Testing
+
+To test pre-release builds before they reach the public stores:
+
+- **Android Beta:** [Google Play testing program](https://play.google.com/apps/testing/com.mattermost.rnbeta)
+- **iOS Beta:** [TestFlight — join with iOS device](https://testflight.apple.com/join/Q7Rx7K9P)
+
+Monthly releases include new features and fixes — see the [CHANGELOG](https://github.com/mattermost/mattermost-mobile/blob/master/CHANGELOG.md) for the full history.

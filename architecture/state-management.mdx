@@ -1,0 +1,207 @@
+---
+title: "State Management: Hybrid WatermelonDB and Ephemeral Stores"
+description: "How persisted state (WatermelonDB), transient UI state (ephemeral stores), React context, actions, and WebSocket events work together in the mobile app."
+---
+
+The Mattermost mobile app uses a **hybrid state management approach**: WatermelonDB is the source of truth for all persisted data, while a set of in-memory singleton stores handle transient UI state that does not need to survive a restart. React context providers bridge the two layers for components that need reactive access to server-scoped values.
+
+## WatermelonDB — persisted state
+
+All data that comes from a Mattermost server — channels, posts, users, teams, threads, preferences — lives in WatermelonDB. Components subscribe to data through RxJS observables produced by the `observe*` query helpers. WatermelonDB only triggers re-renders when the queried data actually changes, which keeps list performance high.
+
+```typescript
+import {observeChannel} from '@queries/servers/channel';
+import {withObservables} from '@nozbe/watermelondb/react';
+
+// Enhancer subscribes the component to live channel updates
+const enhance = withObservables(['channelId', 'database'], ({channelId, database}) => ({
+    channel: observeChannel(database, channelId),
+}));
+
+export default enhance(ChannelHeader);
+```
+
+See the [Database architecture page](/architecture/database) for a full description of the query layer and operators.
+
+## Ephemeral stores — transient UI state
+
+`app/store/` contains singleton classes for in-memory state that is intentionally not persisted:
+
+| Store | File | Purpose |
+|---|---|---|
+| `EphemeralStore` | `ephemeral_store.ts` | Active theme, in-flight channel/team operations, WebSocket dedup tracking, push proxy state, current thread ID, file rejection reasons |
+| `NavigationStore` | `navigation_store.ts` | Mirror of the react-native-navigation stack (screens and modals currently open) |
+| `FetchingThreadStore` | `fetching_thread_store.ts` | Tracks which threads are currently being fetched to prevent duplicate requests |
+| `TeamLoadStore` | `team_load_store.ts` | Tracks which teams have completed their initial data load |
+
+`EphemeralStore` is the largest of these. It tracks in-flight operations using `Set` and `Map` to guard against race conditions from duplicate WebSocket events or user double-taps:
+
+```typescript
+import EphemeralStore from '@store/ephemeral_store';
+
+// Guard against joining the same channel twice
+if (EphemeralStore.isJoiningChannel(channelId)) {
+    return;
+}
+EphemeralStore.addJoiningChannel(channelId);
+try {
+    await joinChannel(serverUrl, channelId);
+} finally {
+    EphemeralStore.removeJoiningChannel(channelId);
+}
+```
+
+`EphemeralStore` also exposes RxJS `BehaviorSubject`-backed observables for values components need to react to:
+
+```typescript
+// Subscribe to whether the user can join other teams on a server
+const canJoin$ = EphemeralStore.observeCanJoinOtherTeams(serverUrl);
+```
+
+## React context providers
+
+`app/context/` contains React context providers that make server-scoped or device-scoped values available to the component tree without prop drilling:
+
+| Context | Path | Provides |
+|---|---|---|
+| `ServerContext` | `context/server/` | Active server URL; consumed via `useServerUrl()` |
+| `ThemeContext` | `context/theme/` | Current theme object; consumed via `useTheme()` |
+| `DeviceContext` | `context/device/` | Device capabilities (tablet, keyboard attached, etc.) |
+| `UserLocaleContext` | `context/user_locale/` | Current user locale for i18n |
+| `GalleryContext` | `context/gallery/` | Shared state for the file gallery viewer |
+| `EditPostContext` | `context/edit_post/` | State for the in-channel post editor |
+| `ExtraKeyboardContext` | `context/extra_keyboard/` | Extra keyboard panel (emoji, GIF) visibility state |
+
+Use the provided hooks rather than accessing context values directly:
+
+```typescript
+// Correct — use the dedicated hook
+const serverUrl = useServerUrl();
+const theme = useTheme();
+```
+
+## Actions pattern
+
+All data mutations are expressed as **actions** in `app/actions/`. There are two families:
+
+<Tabs>
+  <Tab title="Local actions">
+    **Local actions** (`app/actions/local/`) write directly to the local WatermelonDB database with no network call. Use them for optimistic updates or state changes that are purely client-side.
+
+    ```typescript
+    // app/actions/local/channel.ts (example pattern)
+    export async function switchToChannelById(serverUrl: string, channelId: string) {
+        try {
+            const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+            // ... prepare and batch write to database
+        } catch (error) {
+            logError('switchToChannelById error', error);
+            return {error};
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Remote actions">
+    **Remote actions** (`app/actions/remote/`) fetch from the Mattermost REST API and then use operators to persist the result. They always return `{error}` (never throw) on failure.
+
+    ```typescript
+    // Pattern used throughout app/actions/remote/
+    export async function fetchChannelById(serverUrl: string, channelId: string) {
+        try {
+            const client = NetworkManager.getClient(serverUrl);
+            const channel = await client.getChannel(channelId);
+
+            const {operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+            await operator.handleChannel({channels: [channel], prepareRecordsOnly: false});
+
+            return {channel};
+        } catch (error) {
+            logError('fetchChannelById error', error);
+            return {error};
+        }
+    }
+    ```
+
+    <Tip>
+    Before fetching user profiles, always check the database first. Use `fetchMissingProfilesByIds` from `@actions/remote/user` instead of calling `client.getProfilesByIds` directly — it queries the DB and only fetches the profiles that are genuinely missing.
+    </Tip>
+  </Tab>
+</Tabs>
+
+## Network layer
+
+**NetworkManager** (`app/managers/network_manager.ts`) is a singleton that creates and owns one `Client` instance per connected server. The `Client` class (`app/client/rest/`) wraps `@mattermost/react-native-network-client` and handles authentication headers, CSRF tokens, and exponential-backoff retries.
+
+```typescript
+import NetworkManager from '@managers/network_manager';
+
+// Get the client for a specific server (throws if not found)
+const client = NetworkManager.getClient(serverUrl);
+
+// Create a new client (called by init and when adding a server)
+await NetworkManager.createClient(serverUrl, bearerToken, preauthSecret);
+
+// Remove a client when logging out
+NetworkManager.invalidateClient(serverUrl);
+```
+
+Product-specific API calls must live in `client/rest.ts` within the product folder using the **ClientMix pattern**:
+
+```
+app/products/calls/client/rest.ts    ← Calls-specific endpoints
+app/products/agents/client/rest.ts   ← Agents-specific endpoints
+```
+
+Never call `client.doFetch()` directly from action files.
+
+## WebSocket event flow
+
+**WebsocketManager** (`app/managers/websocket_manager.ts`) manages one `WebSocketClient` per server. It monitors app state and network connectivity to open and close connections appropriately.
+
+```
+Server WebSocket event
+    └─► WebsocketManager.handleWebSocketEvent(serverUrl, event)
+            └─► app/actions/websocket/event.ts  (event dispatcher)
+                    └─► Per-event handler (e.g. handlePostEdited)
+                            ├─► Local action  (DB-only update)
+                            └─► Remote action (fetch + DB update)
+```
+
+On first connection, `handleFirstConnect` runs a full sync. On reconnect, `handleReconnect` fetches any events missed while offline.
+
+`WebsocketManager` also runs a periodic status-update interval that fetches the presence status of all known users while connected:
+
+```typescript
+// app/managers/websocket_manager.ts (simplified)
+client.setFirstConnectCallback(() => this.onFirstConnect(serverUrl));
+client.setEventCallback((evt) => handleWebSocketEvent(serverUrl, evt));
+client.setReconnectCallback(() => this.onReconnect(serverUrl));
+client.setCloseCallback((failCount) => this.onWebsocketClose(serverUrl, failCount));
+```
+
+You can observe the WebSocket connection state for a server as an RxJS observable:
+
+```typescript
+import WebsocketManager from '@managers/websocket_manager';
+
+const wsState$ = WebsocketManager.observeWebsocketState(serverUrl);
+// Emits: 'connected' | 'not_connected' | 'connecting'
+```
+
+## Managers singletons
+
+`app/managers/` contains the following long-lived singletons:
+
+| Manager | File | Responsibility |
+|---|---|---|
+| `NetworkManager` | `network_manager.ts` | One REST `Client` per server |
+| `WebsocketManager` | `websocket_manager.ts` | One `WebSocketClient` per server; app/network state handling |
+| `SessionManager` | `session_manager.ts` | Authentication token lifecycle and logout |
+| `GlobalEventHandler` | `global_event_handler.ts` | App-wide `DeviceEventEmitter` subscriptions |
+| `AppsManager` | `apps_manager.ts` | Mattermost Apps framework integration |
+| `IntegrationsManager` | `integrations_manager.ts` | Bot and integration management |
+| `NetworkPerformanceManager` | `network_performance_manager.ts` | Collects and reports network metrics |
+| `DraftUploadManager` | `draft_upload_manager/` | File upload queue for post drafts |
+| `IntuneManager` | `intune_manager/` | Microsoft Intune MDM integration |
+| `SecurityManager` | `security_manager/` | Jailbreak/root detection and security policies |
+| `PerformanceMetricsManager` | `performance_metrics_manager/` | Client-side performance telemetry |

@@ -1,0 +1,204 @@
+---
+title: "Localization and Internationalization in Mattermost Mobile"
+description: "How to add, extract, and manage translated strings in the Mattermost Mobile app using react-intl, defineMessages, and the Weblate translation workflow."
+---
+
+Mattermost Mobile uses `react-intl` for internationalization. All user-facing strings are defined in source code with `defineMessages()`, extracted to `en.json` with a CLI command, and then translated by the community through Weblate. You only ever touch the English source file — all other language files are managed externally.
+
+## Supported languages
+
+The app ships with 22 locales defined in `app/i18n/languages.ts`:
+
+| Code | Language |
+|---|---|
+| `bg` | Bulgarian |
+| `de` | German |
+| `en` | English |
+| `en-AU` | English (Australia) |
+| `es` | Spanish |
+| `fa` | Persian |
+| `fr` | French |
+| `hu` | Hungarian |
+| `it` | Italian |
+| `ja` | Japanese |
+| `ko` | Korean |
+| `nl` | Dutch |
+| `pl` | Polish |
+| `pt-BR` | Portuguese (Brazil) |
+| `ro` | Romanian |
+| `ru` | Russian |
+| `sv` | Swedish |
+| `tr` | Turkish |
+| `uk` | Ukrainian |
+| `vi` | Vietnamese |
+| `zh-CN` | Chinese (Simplified) |
+| `zh-TW` | Chinese (Traditional) |
+
+Translation files are loaded lazily by locale in `app/i18n/index.ts`. The English fallback is always loaded synchronously from `@assets/i18n/en.json`.
+
+## The golden rule: only update en.json
+
+<Warning>
+**Never modify any language file other than `en.json`.** Other locale files (`de.json`, `fr.json`, etc.) are owned by Weblate. Manual edits to those files corrupt the Weblate sync and will be overwritten or cause merge conflicts. Only `en.json` is yours to edit, and even then you should let `npm run i18n-extract` do it for you.
+</Warning>
+
+## Adding a new translated string
+
+<Steps>
+  <Step title="Define the message in your component">
+    Use `defineMessages()` from `react-intl` to declare the message ID and its English default text. Place this at the module level, outside the component function:
+
+    ```typescript
+    import {defineMessages, useIntl} from 'react-intl';
+
+    const messages = defineMessages({
+        title: {
+            id: 'channel.header.pinned_posts',
+            defaultMessage: 'Pinned Posts',
+        },
+        emptyState: {
+            id: 'channel.header.pinned_posts.empty',
+            defaultMessage: 'No pinned posts yet. Pin important messages to find them quickly.',
+        },
+    });
+    ```
+
+    Translation IDs must be globally unique across the entire codebase. Use a descriptive, hierarchical format like `feature.subfeature.element` so translators understand the context without seeing the UI.
+  </Step>
+
+  <Step title="Use the message in your component">
+    For static strings with no dynamic content, use the `<FormattedText>` component:
+
+    ```typescript
+    import FormattedText from '@components/formatted_text';
+
+    export function PinnedPostsHeader() {
+        return (
+            <FormattedText
+                id="channel.header.pinned_posts"
+                defaultMessage="Pinned Posts"
+                style={styles.title}
+            />
+        );
+    }
+    ```
+
+    When the string includes dynamic, non-translatable content (such as a user's display name), use the `useIntl` hook:
+
+    ```typescript
+    import {useIntl} from 'react-intl';
+
+    export function ChannelTitle({displayName}: {displayName: string}) {
+        const intl = useIntl();
+        const title = intl.formatMessage(
+            {id: 'channel.dm_title', defaultMessage: 'Direct message with {name}'},
+            {name: displayName},
+        );
+        return <Text style={styles.title}>{title}</Text>;
+    }
+    ```
+  </Step>
+
+  <Step title="Run the extraction script">
+    After defining your messages, run the extraction command to add them to `en.json`:
+
+    ```bash
+    npm run i18n-extract
+    ```
+
+    This command scans the source for `defineMessages()` calls and automatically adds any new IDs to `assets/i18n/en.json`. You do not need to edit `en.json` by hand.
+  </Step>
+</Steps>
+
+## `FormattedText` vs `intl.formatMessage`
+
+| Situation | Use |
+|---|---|
+| Static string, no dynamic values | `<FormattedText id="..." defaultMessage="..." />` |
+| String with dynamic non-translatable content (e.g. a username) | `intl.formatMessage({id, defaultMessage}, {key: value})` |
+| String needed outside JSX (e.g. for a navigation title) | `intl.formatMessage(...)` |
+| Alert or modal title passed as a string prop | `intl.formatMessage(...)` |
+
+Prefer `<FormattedText>` over `<Text>{intl.formatMessage(...)}</Text>` whenever possible. It results in less boilerplate and makes the translation intent explicit.
+
+## Translation ID conventions
+
+Follow these rules when you name a message ID:
+
+- **Descriptive and hierarchical.** The ID should tell a translator where the string appears. `channel.header.members_count` is good; `count` is not.
+- **Never reuse IDs.** Even if two strings have identical English text today, they may need different translations in other languages. Always create a new ID for a new string.
+- **No spaces or special characters.** Use lowercase letters, digits, dots, and hyphens only.
+- **Match the default message exactly.** The `defaultMessage` value in your source code must match the string in `en.json` character for character, including newlines. If they diverge, the extraction script will flag a mismatch.
+
+```typescript
+// good — descriptive, hierarchical, unique
+defineMessages({
+    sendButton: {
+        id: 'post_draft.send_action.send.button',
+        defaultMessage: 'Send',
+    },
+    scheduledLabel: {
+        id: 'post_draft.send_action.schedule.button',
+        defaultMessage: 'Schedule message',
+    },
+});
+
+// avoid — vague, not reusable across contexts
+defineMessages({
+    send: {
+        id: 'send',
+        defaultMessage: 'Send',
+    },
+});
+```
+
+## What not to translate
+
+<Warning>
+Do not pass debug messages, error log strings, or internal identifiers through the translation system. Only strings that appear directly in the UI for end users belong in `en.json`.
+</Warning>
+
+```typescript
+// correct — log messages are not translated
+logError('error on fetchChannel', error);
+logDebug('handlePlaybookRuns: empty input, skipping');
+
+// correct — user-facing error displayed in a toast or alert is translated
+intl.formatMessage({
+    id: 'channel.fetch_error',
+    defaultMessage: 'Failed to load channel. Please try again.',
+});
+```
+
+## Weblate integration
+
+After your pull request merges to the main branch, Weblate automatically syncs with `en.json` and surfaces new strings for community translators to translate into all supported languages. Translated strings are periodically merged back into the repository.
+
+This is why you must never edit non-English locale files manually. Even a well-intentioned edit to `de.json` will be overwritten the next time Weblate syncs, or it will create a conflict that blocks the sync entirely.
+
+<Note>
+If you need a correction to an existing translation in a language other than English, report it through the [Mattermost Weblate project](https://translate.mattermost.com/) rather than editing the JSON file directly.
+</Note>
+
+## Testing localized components
+
+The test helpers in `test/intl-test-helper.tsx` wrap components in a real `IntlProvider` configured for English. You don't need to mock `intl.formatMessage` for most component tests:
+
+```typescript
+import {renderWithIntlAndTheme} from '@test/intl-test-helper';
+
+it('should display the pinned posts title', () => {
+    const {getByText} = renderWithIntlAndTheme(<PinnedPostsHeader />);
+    expect(getByText('Pinned Posts')).toBeTruthy();
+});
+```
+
+When you need a mock `IntlShape` in a unit test (for actions or utilities, not components), use `TestHelper.fakeIntl()`, which returns a jest mock where `formatMessage` returns `message.defaultMessage`:
+
+```typescript
+import TestHelper from '@test/test_helper';
+
+const intl = TestHelper.fakeIntl();
+const result = buildNotificationTitle(intl, channel);
+expect(result).toBe('expected title');
+```

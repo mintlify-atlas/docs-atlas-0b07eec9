@@ -1,0 +1,244 @@
+---
+title: "AI Agents Integration in the Mattermost Mobile App"
+description: "How Mattermost mobile integrates AI Agents via the mattermost-ai plugin, including streaming WebSocket events, tool calls, and the streaming state lifecycle."
+---
+
+The Mattermost mobile app integrates AI Agents through the `mattermost-ai` server plugin. Agents appear as bot users in direct message channels and can be @-mentioned in public or private channels. The entire Agents feature is a self-contained product module at `app/products/agents/`, following the same products architecture as Calls and Playbooks.
+
+<Note>
+AI Agents require the `mattermost-ai` plugin to be installed and enabled on your Mattermost server. The mobile client auto-detects plugin availability through the `/plugins/mattermost-ai/ai_bots` endpoint and the `/api/v4/agents/status` status check.
+</Note>
+
+## How agents appear in the UI
+
+Each configured AI agent is represented as a `LLMBot` in the mobile client. The `getAIBots` API call returns the full list of bots and their access configuration:
+
+```typescript
+// app/products/agents/types/index.ts
+export interface LLMBot {
+  id: string;
+  displayName: string;
+  username: string;
+  lastIconUpdate: number;
+  dmChannelID: string;           // The DM channel pre-created for this bot
+  channelAccessLevel: ChannelAccessLevel;
+  channelIDs: string[];          // Allowed channel list (when level = Allow)
+  userAccessLevel: UserAccessLevel;
+  userIDs: string[];
+  teamIDs: string[];
+}
+
+export interface AIBotsResponse {
+  bots: LLMBot[];
+  searchEnabled: boolean;
+  allowUnsafeLinks: boolean;
+}
+```
+
+Agents post messages using the custom post types `custom_llmbot` and `custom_llm_postback`, defined in `app/products/agents/constants.ts` and registered in the global `PostType` union.
+
+## Streaming responses via WebSocket
+
+Agents generate responses incrementally. Instead of waiting for the full response, the server streams updates to the mobile client through a dedicated WebSocket event: `custom_mattermost-ai_postupdate` (`AGENTS_POST_UPDATE` / `AGENT_WEBSOCKET_EVENT`).
+
+Each streaming message conforms to the `PostUpdateWebsocketMessage` type:
+
+```typescript
+// app/products/agents/types/index.ts
+export interface PostUpdateWebsocketMessage {
+  post_id: string;
+  next?: string;     // Full accumulated message text so far
+  control?: string;  // Control signal: 'start' | 'end' | 'cancel' |
+                     //   'reasoning_summary' | 'reasoning_summary_done' |
+                     //   'tool_call' | 'annotations'
+  tool_call?: string;   // JSON-encoded tool calls
+  reasoning?: string;   // Reasoning summary text
+  annotations?: string; // JSON-encoded citations/annotations
+}
+```
+
+Control signal constants are defined in `app/products/agents/constants.ts`:
+
+```typescript
+export const CONTROL_SIGNALS = {
+  START:                 'start',
+  END:                   'end',
+  CANCEL:                'cancel',
+  REASONING_SUMMARY:     'reasoning_summary',
+  REASONING_SUMMARY_DONE:'reasoning_summary_done',
+  TOOL_CALL:             'tool_call',
+  ANNOTATIONS:           'annotations',
+} as const;
+```
+
+## Streaming state lifecycle
+
+Components that render an agent's in-progress response hold a `StreamingState` object in local (ephemeral) state:
+
+```typescript
+// app/products/agents/types/index.ts
+export interface StreamingState {
+  postId: string;
+  generating: boolean;
+  message: string;         // Accumulated response text
+  precontent: boolean;     // True during 'start', before first content token
+  reasoning: string;       // Accumulated reasoning / chain-of-thought text
+  isReasoningLoading: boolean;
+  showReasoning: boolean;
+  toolCalls: ToolCall[];   // Tool calls pending approval or already processed
+  annotations: Annotation[];
+}
+```
+
+The lifecycle follows this sequence:
+
+<Steps>
+  <Step title="START control signal">
+    The `StreamingState` is initialised with `generating: true` and `precontent: true`. The UI shows a loading indicator while waiting for the first content token.
+  </Step>
+  <Step title="Message updates">
+    Successive events carry a new value for `next`, which replaces the full accumulated text (not a delta). The component updates `message` in its local `StreamingState`.
+  </Step>
+  <Step title="Reasoning summary">
+    If the agent uses chain-of-thought reasoning, `reasoning_summary` events populate the `reasoning` field. `isReasoningLoading` is set to `true` until `reasoning_summary_done` arrives.
+  </Step>
+  <Step title="Tool calls">
+    When the agent needs to invoke a tool, a `tool_call` control signal carries a JSON-encoded array of `ToolCall` objects. These are stored in `StreamingState.toolCalls` for the user to approve or reject.
+  </Step>
+  <Step title="Annotations">
+    An `annotations` signal delivers JSON-encoded `Annotation` objects (citations / source references) that are appended to the rendered response.
+  </Step>
+  <Step title="END control signal — critical transition">
+    On `END`, the component **must clear its local `StreamingState`** to hand off rendering to the persisted WatermelonDB post data. If stale streaming state is not cleared, subsequent `POST_EDITED` events that carry the final post content will be ignored by the component.
+  </Step>
+</Steps>
+
+## Tool calls and approval
+
+Agents can request the user's approval before executing tools. Tool call data structures:
+
+```typescript
+// app/products/agents/types/index.ts
+export const ToolCallStatus = {
+  Pending:  0,
+  Accepted: 1,
+  Rejected: 2,
+  Error:    3,
+  Success:  4,
+} as const;
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  description: string;
+  arguments: any;
+  result?: string;
+  status: ToolCallStatus;
+}
+```
+
+The approval flow distinguishes two stages through `ToolApprovalStage`:
+
+```typescript
+export const ToolApprovalStage = {
+  Call:   'call',   // Approve the tool invocation itself
+  Result: 'result', // Approve publication of the tool result
+} as const;
+```
+
+Submitting approval calls `submitToolApproval` (for `call` stage) or `submitToolResult` (for `result` stage) via `ClientAgentsMix` in `app/products/agents/client/rest.ts`:
+
+```typescript
+submitToolApproval(postId: string, acceptedToolIds: string[]): Promise<void>
+submitToolResult(postId: string, acceptedToolIds: string[]): Promise<void>
+```
+
+<Note>
+There is **no** dedicated WebSocket event for tool call status changes after the user approves or rejects. Status updates arrive as a standard `POST_EDITED` WebSocket event after the server backend executes the approved tools and updates the post. This is why components must clear local streaming state on the `ENDED` event — otherwise the `POST_EDITED` update that carries the final answer will be silently dropped.
+</Note>
+
+## Client API for agents
+
+All agent API calls are defined in the `ClientAgentsMix` interface in `app/products/agents/client/rest.ts`:
+
+```typescript
+export interface ClientAgentsMix {
+  getAIBots: () => Promise<AIBotsResponse>;
+  getAIThreads: () => Promise<AIThread[]>;
+  getAgents: () => Promise<Agent[]>;
+  stopGeneration: (postId: string) => Promise<void>;
+  regenerateResponse: (postId: string) => Promise<void>;
+  doChannelAnalysis: (
+    channelId: string,
+    analysisType: string,
+    botUsername: string,
+    options?: ChannelAnalysisOptions,
+  ) => Promise<ChannelAnalysisResponse>;
+  submitToolApproval: (postId: string, acceptedToolIds: string[]) => Promise<void>;
+  getToolCallPrivate: (postId: string) => Promise<ToolCall[]>;
+  getToolResultPrivate: (postId: string) => Promise<ToolCall[]>;
+  submitToolResult: (postId: string, acceptedToolIds: string[]) => Promise<void>;
+  getRewrittenMessage: (
+    message: string,
+    action?: string,
+    customPrompt?: string,
+    agentId?: string,
+  ) => Promise<string>;
+  getAgentsStatus: () => Promise<AgentsStatusResponse>;
+}
+```
+
+The base route for all plugin API calls is `/plugins/mattermost-ai` (returned by `getAgentsRoute()`). The `getAgents` and `getAgentsStatus` methods use the core API route `/api/v4/agents` and `/api/v4/agents/status`.
+
+## Channel analysis
+
+You can ask an agent to analyse a channel's recent activity using `doChannelAnalysis`. Options let you scope the analysis by time range or restrict it to unread posts:
+
+```typescript
+// app/products/agents/types/api.ts
+export type ChannelAnalysisOptions = {
+  since?: string;
+  until?: string;
+  days?: number;
+  prompt?: string;
+  unreads_only?: boolean;
+};
+```
+
+The default analysis type constant is `AGENT_ANALYSIS_SUMMARY = 'summarize_channel'` in `app/products/agents/constants.ts`.
+
+## Message rewriting
+
+Agents also support in-compose message rewriting. The `getRewrittenMessage` API endpoint accepts a message and an optional action type:
+
+```typescript
+// app/products/agents/types/index.ts
+export type RewriteAction =
+  | 'shorten'
+  | 'elaborate'
+  | 'improve_writing'
+  | 'fix_spelling'
+  | 'simplify'
+  | 'summarize'
+  | 'custom';
+```
+
+A `custom` action requires a `customPrompt` string. The response is a plain `rewritten_text` string that replaces the composer's current draft.
+
+## AI threads
+
+The `getAIThreads` endpoint returns all DM threads the current user has with agent bots, typed as:
+
+```typescript
+// app/products/agents/types/index.ts
+export interface AIThread {
+  id: string;          // Post ID of the thread root
+  message: string;     // Preview text
+  title: string;       // Thread title generated by the agent
+  channel_id: string;  // DM channel with the bot
+  reply_count: number;
+  update_at: number;
+}
+```
+
+These threads are surfaced in the AI Agents section of the app so you can resume previous conversations without searching for the correct DM channel.

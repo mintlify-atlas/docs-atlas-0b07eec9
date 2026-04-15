@@ -1,0 +1,114 @@
+---
+title: "Mattermost Mobile App Architecture Overview"
+description: "A high-level tour of the React Native 0.77 mobile app: dual WatermelonDB databases, network layer, react-native-navigation screens, and product modules."
+---
+
+The Mattermost mobile app is a React Native 0.77.3 application (New Architecture disabled) that connects to one or more Mattermost servers simultaneously. Its design centres on a dual WatermelonDB database system, a per-server network layer, a `react-native-navigation` v7 screen hierarchy, and a set of self-contained product modules for Calls, AI Agents, and Playbooks.
+
+## High-level structure
+
+```
+mattermost-mobile/
+├── app/
+│   ├── actions/          # Local (DB-only) and remote (API → DB) actions
+│   ├── client/           # REST client and WebSocket client
+│   ├── components/       # Shared UI components
+│   ├── context/          # React context providers
+│   ├── database/         # WatermelonDB models, schemas, operators, migrations
+│   ├── hooks/            # Custom React hooks
+│   ├── managers/         # Singleton service managers
+│   ├── products/         # Feature modules (agents, calls, playbooks)
+│   ├── queries/          # Database query helpers
+│   ├── screens/          # Screen components + navigation registration
+│   ├── store/            # Ephemeral in-memory stores
+│   └── utils/            # Shared utilities
+├── share_extension/      # Android share extension (separate bundle)
+├── libraries/            # Custom native modules (@mattermost/*)
+└── types/                # Global TypeScript type definitions
+```
+
+Two **WatermelonDB** SQLite databases back all persistent data: one global app database and one per connected server. A **NetworkManager** singleton creates exactly one `Client` instance per server, handling both REST calls and WebSocket events. Navigation is driven by **react-native-navigation** v7; every screen is a lazily registered component. Product modules live under `app/products/` and own their own database models, API clients, and screens.
+
+## Architecture pages
+
+<CardGroup cols={2}>
+  <Card title="Database" href="/architecture/database">
+    Dual WatermelonDB system, DatabaseManager singleton, operators, query layer, and schema versioning.
+  </Card>
+  <Card title="Navigation" href="/architecture/navigation">
+    react-native-navigation v7, lazy screen registration, push/modal/overlay helpers, and the Share Extension exception.
+  </Card>
+  <Card title="State Management" href="/architecture/state-management">
+    Hybrid WatermelonDB + ephemeral stores, React context providers, actions pattern, and WebSocket event flow.
+  </Card>
+</CardGroup>
+
+## Key modules
+
+| Module | Path | Purpose |
+|---|---|---|
+| `actions` | `app/actions/` | Local (DB-only) and remote (API → DB) data mutations |
+| `client` | `app/client/` | REST `Client` class and `WebSocketClient` |
+| `database` | `app/database/` | WatermelonDB models, schemas, operators, and migrations |
+| `hooks` | `app/hooks/` | Reusable React hooks (e.g. `useServerUrl`, `useTheme`) |
+| `managers` | `app/managers/` | Long-lived singletons: NetworkManager, WebsocketManager, SessionManager, etc. |
+| `products` | `app/products/` | Self-contained feature modules with their own DB models and screens |
+| `queries` | `app/queries/` | `query*`, `observe*`, `get*`, and `prepare*` helpers over WatermelonDB |
+| `screens` | `app/screens/` | Screen components and the `registerScreens` / lazy registrator |
+| `store` | `app/store/` | Ephemeral in-memory singletons for transient UI state |
+
+## Product modules
+
+The `app/products/` directory hosts three first-party feature modules. Each module is self-contained: it brings its own database models, REST client mixin, WebSocket handlers, screens, and hooks.
+
+<AccordionGroup>
+  <Accordion title="Calls (app/products/calls/)">
+    Voice and video calling built on top of the Mattermost Calls plugin. The module registers its own screens (`Screens.CALL`, `Screens.CALL_PARTICIPANTS`, `Screens.CALL_HOST_CONTROLS`) and extends the server database with call-specific models. API calls live in `app/products/calls/client/rest.ts` using the ClientMix pattern.
+  </Accordion>
+  <Accordion title="AI Agents (app/products/agents/)">
+    Conversational AI powered by the Mattermost AI plugin. Agents add `AiBotModel` and `AiThreadModel` to every server database. Streaming responses arrive via `custom_mattermost-ai_postupdate` WebSocket events; components clear local streaming state on the `ENDED` event to transition from ephemeral data to persisted DB records.
+  </Accordion>
+  <Accordion title="Playbooks (app/products/playbooks/)">
+    Structured runbooks and incident management. Playbooks register five database models: `PlaybookRunModel`, `PlaybookChecklistModel`, `PlaybookChecklistItemModel`, `PlaybookRunPropertyFieldModel`, and `PlaybookRunPropertyValueModel`. Sync handlers must handle the full create/update/delete lifecycle using `prepareDestroyPermanently()` for stale records.
+  </Accordion>
+</AccordionGroup>
+
+## TypeScript path aliases
+
+The project uses path aliases defined in `tsconfig.json` to avoid deep relative imports. You can use any of the following aliases anywhere in `app/` or `share_extension/`:
+
+```typescript
+@actions/*     → app/actions/*
+@agents/*      → app/products/agents/*
+@assets/*      → dist/assets/*
+@calls/*       → app/products/calls/*
+@client/*      → app/client/*
+@components/*  → app/components/*
+@constants     → app/constants/index
+@constants/*   → app/constants/*
+@context/*     → app/context/*
+@database/*    → app/database/*
+@helpers/*     → app/helpers/*
+@hooks/*       → app/hooks/*
+@i18n          → app/i18n/index
+@init/*        → app/init/*
+@managers/*    → app/managers/*
+@playbooks/*   → app/products/playbooks/*
+@queries/*     → app/queries/*
+@screens/*     → app/screens/*
+@selectors/*   → app/selectors/*
+@share/*       → share_extension/*
+@store         → app/store/index
+@store/*       → app/store/*
+@typings/*     → types/*
+@utils/*       → app/utils/*
+@websocket     → app/client/websocket
+```
+
+## Share Extension
+
+The Android Share Extension lives in `share_extension/` as a **separate bundle** that shares source code with the main app but runs independently. It uses **React Navigation** (not `react-native-navigation`) for its internal navigation. iOS has its own native Share Extension implemented in Swift and SwiftUI — it does not use the JS bundle at all.
+
+<Note>
+Because the Share Extension runs in a different bundle from the main app, any shared utilities you import from `@share/*` must not depend on singletons that are only initialised by the main app entry point (e.g. `DatabaseManager`, `NetworkManager`).
+</Note>

@@ -1,0 +1,212 @@
+---
+title: "Configuring push notifications for self-compiled apps"
+description: "Deploy the Mattermost Push Notification Service (MPNS) for self-compiled apps. Covers APNs, FCM setup, server configuration, and development testing."
+---
+
+Push notifications in Mattermost mobile are delivered through the **Mattermost Push Notification Service** (MPNS), an open-source relay service that sits between your Mattermost server and the platform-specific push notification providers: Apple Push Notification service (APNs) for iOS and Firebase Cloud Messaging (FCM) for Android.
+
+<Warning>
+  If you self-compile the Mattermost Mobile app, you **must** deploy your own instance of the Mattermost Push Notification Service. The official Mattermost-hosted MPNS is configured to send notifications only to the official Mattermost apps in the App Store and Google Play. Your self-compiled app has different bundle IDs and signing certificates, so it requires a separate MPNS instance tied to your own APNs and FCM credentials.
+</Warning>
+
+<Note>
+  If you use the official Mattermost apps downloaded from the App Store or Google Play, Mattermost operates a hosted MPNS on your behalf. You do not need to deploy your own service in that case — just point your Mattermost server at the default push notification endpoint in **System Console > Environment > Push Notification Server**.
+</Note>
+
+## What MPNS does
+
+When a Mattermost server sends a push notification (for example, a new direct message), it cannot communicate directly with APNs or FCM because:
+
+- APNs and FCM require the sender to hold the private certificates or service account keys for the app
+- The Mattermost server is platform-agnostic and does not bundle per-platform credentials
+
+MPNS bridges this gap: your Mattermost server sends a notification payload to the MPNS endpoint you configure, and MPNS forwards it to APNs or FCM using the credentials you provide.
+
+```
+Mattermost server → MPNS → APNs → iOS device
+                         → FCM  → Android device
+```
+
+The MPNS source code is available at [https://github.com/mattermost/mattermost-push-proxy](https://github.com/mattermost/mattermost-push-proxy).
+
+## Deploying MPNS
+
+### Download or build MPNS
+
+Download a release binary from the [mattermost-push-proxy releases page](https://github.com/mattermost/mattermost-push-proxy/releases), or build from source:
+
+```bash
+git clone https://github.com/mattermost/mattermost-push-proxy.git
+cd mattermost-push-proxy
+make build
+```
+
+### Configure MPNS
+
+MPNS is configured via a JSON file. Create `config.json` based on the sample in the repository:
+
+```json
+{
+  "ListenAddress": ":8066",
+  "ThrottlePerSec": 0,
+  "ApplePushSettings": [
+    {
+      "Type": "your-bundle-id",
+      "ApplePushCertPrivate": "/path/to/push_notification_cert.pem",
+      "ApplePushCertPassword": "",
+      "ApplePushTopic": "com.yourcompany.mattermost",
+      "ApplePushUseDevelopment": false
+    }
+  ],
+  "AndroidPushSettings": [
+    {
+      "Type": "your-bundle-id",
+      "AndroidApiKey": "",
+      "AndroidFirebaseCredentialsFile": "/path/to/firebase-service-account.json"
+    }
+  ]
+}
+```
+
+The `Type` field in each push settings block must match the value sent by the Mattermost server in the notification payload. This value is set in the Mattermost server's push notification configuration (see [configuring your Mattermost server](#configuring-your-mattermost-server) below).
+
+### Run MPNS
+
+```bash
+./mattermost-push-proxy --config=/path/to/config.json
+```
+
+MPNS listens on the port specified by `ListenAddress` (default `:8066`). Make sure this port is accessible from your Mattermost server.
+
+## iOS: APNs setup
+
+iOS push notifications require an APNs certificate or an APNs authentication key. Using an **authentication key** (`.p8` file) is recommended because it does not expire.
+
+### Create an APNs authentication key
+
+1. Sign in to [developer.apple.com](https://developer.apple.com) and navigate to **Certificates, Identifiers & Profiles > Keys**.
+2. Click **+** to create a new key.
+3. Enable **Apple Push Notifications service (APNs)** and click **Continue**.
+4. Download the `.p8` key file. You can only download it once.
+5. Note the **Key ID** and your **Team ID** from the account page.
+
+### Create a provisioned App ID
+
+Your App ID must have the **Push Notifications** capability enabled:
+
+1. Navigate to **Certificates, Identifiers & Profiles > Identifiers**.
+2. Select your App ID (matching `MAIN_APP_IDENTIFIER`).
+3. Enable **Push Notifications** and save.
+
+The `NotificationService` extension bundle ID (`NOTIFICATION_SERVICE_IDENTIFIER`) also needs Push Notifications enabled, as it handles notification content modification.
+
+### Configure MPNS for APNs authentication key
+
+Update the `ApplePushSettings` block in your MPNS `config.json` to use the `.p8` key:
+
+```json
+{
+  "ApplePushSettings": [
+    {
+      "Type": "your-bundle-id",
+      "AppleAuthKeyFile": "/path/to/AuthKey_KEYID.p8",
+      "AppleAuthKeyID": "XXXXXXXXXX",
+      "AppleTeamID": "XXXXXXXXXX",
+      "ApplePushTopic": "com.yourcompany.mattermost",
+      "ApplePushUseDevelopment": false
+    }
+  ]
+}
+```
+
+Set `ApplePushUseDevelopment` to `true` when testing with development-signed builds.
+
+## Android: FCM setup
+
+Android push notifications use Firebase Cloud Messaging (FCM). You need a Firebase project and a service account key.
+
+### Create a Firebase project
+
+1. Go to [console.firebase.google.com](https://console.firebase.google.com) and create a new project (or use an existing one).
+2. Add an Android app to the project with the same package name as `MAIN_APP_IDENTIFIER`.
+3. Download the `google-services.json` file and place it at `android/app/google-services.json` in the repository. This file is already referenced by `android/app/build.gradle`.
+
+### Create a service account key
+
+1. In the Firebase Console, go to **Project Settings > Service accounts**.
+2. Click **Generate new private key** to download a JSON service account file.
+3. Store this file securely on your MPNS server.
+
+### Configure MPNS for FCM
+
+Update the `AndroidPushSettings` block in your MPNS `config.json`:
+
+```json
+{
+  "AndroidPushSettings": [
+    {
+      "Type": "your-bundle-id",
+      "AndroidFirebaseCredentialsFile": "/path/to/firebase-service-account.json"
+    }
+  ]
+}
+```
+
+## Configuring your Mattermost server
+
+Once MPNS is running, point your Mattermost server at it:
+
+1. Go to **System Console > Environment > Push Notification Server**.
+2. Set **Push Notification Server** to your MPNS URL, for example `https://push.yourcompany.com`.
+3. Set **Push Notification Contents** to the level of detail you want in notifications.
+4. Save and restart the Mattermost server if required.
+
+The `Type` field in your MPNS `config.json` must match the **Push Notification Server Type** identifier sent by the Mattermost server. By default, the Mattermost server sends `apple` for iOS and `android` for Android. You can override this in your MPNS configuration to handle custom bundle IDs.
+
+## Testing push notifications in development
+
+During development, you can verify the push notification pipeline without a full production deployment.
+
+### Test the MPNS endpoint directly
+
+Use `curl` to send a test notification payload directly to your MPNS instance:
+
+```bash
+curl -X POST https://push.yourcompany.com/api/v1/send_push \
+  -H "Content-Type: application/json" \
+  -d '{
+    "ack_id": "",
+    "platform": "apple",
+    "server_id": "test",
+    "device_id": "<your device token>",
+    "category": "",
+    "sound": "default",
+    "message": "Test notification",
+    "badge": 1,
+    "cont_ava": 0,
+    "type": "message",
+    "sender_id": "",
+    "channel_id": "",
+    "post_id": "",
+    "team_id": ""
+  }'
+```
+
+Replace `<your device token>` with the APNs or FCM device token logged by the app at startup.
+
+### Use development APNs
+
+For debug builds, set `ApplePushUseDevelopment: true` in your MPNS config. Development APNs certificates and keys are tied to development-signed builds (not Ad Hoc or App Store).
+
+### Check MPNS logs
+
+MPNS writes logs to stdout. Review them for delivery errors or authentication failures:
+
+```bash
+./mattermost-push-proxy --config=config.json 2>&1 | tee mpns.log
+```
+
+Common issues:
+- `certificate expired` — renew your APNs certificate (switch to authentication keys to avoid this)
+- `DeviceTokenNotForTopic` — the device token does not match your `ApplePushTopic`
+- `InvalidRegistration` — the FCM token is stale; re-register the device

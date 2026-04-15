@@ -1,0 +1,89 @@
+{
+  "projectType": "frontend",
+  "projectName": "Mattermost Mobile",
+  "projectDescription": "Open-source React Native mobile app for iOS and Android that connects to Mattermost servers for team messaging, channels, calls, and collaboration.",
+  "theme": "almond",
+  "primaryColor": "#040404",
+  "lightColor": "#1c1c24",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "setup/developer-environment"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/database",
+              "architecture/navigation",
+              "architecture/state-management"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/channels-messaging",
+              "features/calls",
+              "features/notifications",
+              "features/ai-agents"
+            ]
+          },
+          {
+            "group": "Building & Deploying",
+            "pages": [
+              "building/ios",
+              "building/android",
+              "building/push-notifications"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "contributing/testing",
+              "contributing/code-guidelines",
+              "contributing/localization"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Cross-platform React Native app for iOS (16.0+) and Android (7.0+)",
+    "Real-time messaging with channels, direct messages, and threads",
+    "Voice and video calls via WebRTC integration",
+    "AI-powered agents with streaming responses",
+    "Playbooks for structured workflows",
+    "Offline-capable dual WatermelonDB database system",
+    "Push notifications with custom push notification service",
+    "Enterprise Mobile Management (EMM/Intune) support",
+    "Markdown rendering with code highlighting and LaTeX",
+    "Fastlane-based CI/CD for App Store and Play Store deployment"
+  ],
+  "publicApiSurface": [
+    "app/actions/remote/* — Remote API actions (channels, posts, users, teams)",
+    "app/actions/local/* — Local database actions",
+    "app/client/rest/ — REST API client per server",
+    "app/client/websocket/ — WebSocket client for real-time events",
+    "app/database/manager/index.ts — DatabaseManager singleton",
+    "app/queries/ — WatermelonDB query/observe/get functions",
+    "app/hooks/ — Custom React hooks",
+    "app/context/ — React context providers",
+    "app/managers/ — Singleton managers (Network, Session, etc.)",
+    "app/products/calls/ — Calls product module",
+    "app/products/agents/ — AI Agents product module",
+    "app/products/playbooks/ — Playbooks product module",
+    "libraries/@mattermost/rnutils — Native utilities module",
+    "libraries/@mattermost/rnshare — Share extension module",
+    "libraries/@mattermost/hardware-keyboard — Hardware keyboard detection"
+  ]
+}
